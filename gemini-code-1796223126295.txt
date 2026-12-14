@@ -1,0 +1,51 @@
+SantaFeObdMonitor/
+├── app/
+│   ├── build.gradle.kts                  # Зависимости: Compose, Coroutines, DataStore, usb-serial-for-android
+│   └── src/main/
+│       ├── AndroidManifest.xml           # USB Host feature, intent-filter USB_DEVICE_ATTACHED, landscape orientation
+│       ├── res/
+│       │   └── xml/
+│       │       └── device_filter.xml     # VID/PID для CH340 (в десятичном формате!)
+│       └── java/com/northdevstudio/santafeobd/
+│           ├── MainActivity.kt           # Точка входа, обработка USB Intent, KeepScreenOn
+│           ├── ObdApp.kt                 # Инициализация AppContainer
+│           ├── di/
+│           │   └── AppContainer.kt       # Ручной DI (Transport, ObdEngine, SettingsRepo)
+│           │
+│           ├── domain/
+│           │   ├── model/
+│           │   │   ├── TelemetryState.kt # Состояние всех 5 датчиков + статус связи + Hz
+│           │   │   ├── ConnectionState.kt# Disconnected, Connecting, Initializing, Connected, Error
+│           │   │   ├── GearState.kt      # P, R, N, D1..D6, Unknown
+│           │   │   └── TcuConfig.kt      # Настройки заголовка, PID и смещений АКПП
+│           │   └── parser/
+│           │       ├── StandardPidParser.kt # Парсинг 0105, 010C, 010D
+│           │       ├── HyundaiTcuParser.kt  # Сборка ISO-TP и извлечение ATF + Gear по TcuConfig
+│           │       └── GearEstimator.kt     # Опциональный fallback-расчёт передачи по RPM/Speed
+│           │
+│           ├── data/
+│           │   ├── transport/
+│           │   │   ├── ObdTransport.kt      # Интерфейс: connect(), disconnect(), sendAndReceive()
+│           │   │   ├── UsbCh340Transport.kt # Реализация на usb-serial-for-android + BroadcastReceiver USB
+│           │   │   └── MockObdTransport.kt  # Симулятор ELM327 для тестов на ПК/телефоне
+│           │   ├── obd/
+│           │   │   ├── Elm327Client.kt      # Очередь команд, чтение до '>', таймауты, лог TX/RX
+│           │   │   └── PollingController.kt # Цикл Fast/Slow опроса и переключение ATSH
+│           │   └── settings/
+│           │       └── SettingsRepository.kt # DataStore Preferences
+│           │
+│           └── ui/
+│               ├── theme/                   # Тёмная высококонтрастная тема под экран авто
+│               ├── navigation/
+│               │   └── AppNavGraph.kt       # Dashboard / Terminal / Settings
+│               ├── dashboard/
+│               │   ├── DashboardScreen.kt   # Сетка из 5 крупных виджетов
+│               │   ├── DashboardViewModel.kt
+│               │   └── components/          # SpeedCard, RpmBarCard, GearBadge, TempCard
+│               ├── terminal/
+│               │   ├── TerminalScreen.kt    # Сырой терминал + индексация байтов ответа
+│               │   └── TerminalViewModel.kt
+│               └── settings/
+│                   ├── SettingsScreen.kt
+│                   └── SettingsViewModel.kt
+└── settings.gradle.kts                      # Репозиторий JitPack для usb-serial-for-android

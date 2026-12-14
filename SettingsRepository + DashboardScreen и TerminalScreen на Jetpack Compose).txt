@@ -1,0 +1,1117 @@
+Ниже недостающие слои: модели данных, SettingsRepository на DataStore, тёмная автомобильная тема, главный экран DashboardScreen под альбомный экран Teyes CC3 и отладочный TerminalScreen с автоиндексацией байтов и экспортом логов в Downloads.
+
+1. domain/model/ObdModels.kt
+Все модели, на которые ссылаются PollingController, HyundaiTcuParser и AppContainer из предыдущих шагов.
+package com.northdevstudio.santafeobd.domain.model
+
+sealed class ConnectionState {
+    data object Disconnected : ConnectionState()
+    data object WaitingForPermission : ConnectionState()
+    data object Connecting : ConnectionState()
+    data object Initializing : ConnectionState()
+    data object Connected : ConnectionState()
+    data object Reconnecting : ConnectionState()
+    data class Error(val message: String) : ConnectionState()
+}
+
+enum class GearState(val label: String) {
+    P("P"),
+    R("R"),
+    N("N"),
+    D1("1"),
+    D2("2"),
+    D3("3"),
+    D4("4"),
+    D5("5"),
+    D6("6"),
+    Unknown("—")
+}
+
+data class TcuConfig(
+    val header: String = "7E1",
+    val pid: String = "2102",
+    val atfByteIndex: Int = 10,
+    val atfOffset: Int = -40,
+    val gearByteIndex: Int = 6,
+    val useGearFallback: Boolean = true
+)
+
+data class AlertThresholds(
+    val coolantColdMax: Int = 59,
+    val coolantWarnMin: Int = 103,
+    val coolantDangerMin: Int = 108,
+    val atfColdMax: Int = 39,
+    val atfWarnMin: Int = 96,
+    val atfDangerMin: Int = 106,
+    val rpmRedline: Int = 5500
+)
+
+data class TelemetryState(
+    val connectionState: ConnectionState = ConnectionState.Disconnected,
+    val rpm: Int? = null,
+    val speedKmh: Int? = null,
+    val coolantTempC: Int? = null,
+    val atfTempC: Int? = null,
+    val gear: GearState = GearState.Unknown,
+    val pollingHz: Float = 0f,
+    val isMockMode: Boolean = true,
+    val lastError: String? = null
+)
+2. data/settings/SettingsRepository.kt
+Хранит все настройки в Jetpack DataStore Preferences. Поток runtimeConfigFlow напрямую питает AppContainer и PollingController: смена режима USB / Mock или скорости порта перезапускает подключение, а правки TcuConfig применяются на лету.
+package com.northdevstudio.santafeobd.data.settings
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.northdevstudio.santafeobd.data.obd.PollingRuntimeConfig
+import com.northdevstudio.santafeobd.domain.model.AlertThresholds
+import com.northdevstudio.santafeobd.domain.model.TcuConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.obdDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "santafe_obd_settings"
+)
+
+data class AppSettings(
+    val useMockMode: Boolean = true,
+    val baudRate: Int = 38400,
+    val tcuConfig: TcuConfig = TcuConfig(),
+    val thresholds: AlertThresholds = AlertThresholds()
+)
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val USE_MOCK_MODE = booleanPreferencesKey("use_mock_mode")
+        val BAUD_RATE = intPreferencesKey("baud_rate")
+
+        val TCU_HEADER = stringPreferencesKey("tcu_header")
+        val TCU_PID = stringPreferencesKey("tcu_pid")
+        val TCU_ATF_BYTE_INDEX = intPreferencesKey("tcu_atf_byte_index")
+        val TCU_ATF_OFFSET = intPreferencesKey("tcu_atf_offset")
+        val TCU_GEAR_BYTE_INDEX = intPreferencesKey("tcu_gear_byte_index")
+        val TCU_USE_FALLBACK = booleanPreferencesKey("tcu_use_fallback")
+
+        val COOLANT_WARN = intPreferencesKey("coolant_warn")
+        val COOLANT_DANGER = intPreferencesKey("coolant_danger")
+        val ATF_WARN = intPreferencesKey("atf_warn")
+        val ATF_DANGER = intPreferencesKey("atf_danger")
+    }
+
+    val appSettingsFlow: Flow<AppSettings> = context.obdDataStore.data
+        .catch { e ->
+            if (e is IOException) emit(emptyPreferences()) else throw e
+        }
+        .map { prefs ->
+            val defaults = AppSettings()
+            AppSettings(
+                useMockMode = prefs[Keys.USE_MOCK_MODE] ?: defaults.useMockMode,
+                baudRate = prefs[Keys.BAUD_RATE] ?: defaults.baudRate,
+                tcuConfig = TcuConfig(
+                    header = prefs[Keys.TCU_HEADER] ?: defaults.tcuConfig.header,
+                    pid = prefs[Keys.TCU_PID] ?: defaults.tcuConfig.pid,
+                    atfByteIndex = prefs[Keys.TCU_ATF_BYTE_INDEX] ?: defaults.tcuConfig.atfByteIndex,
+                    atfOffset = prefs[Keys.TCU_ATF_OFFSET] ?: defaults.tcuConfig.atfOffset,
+                    gearByteIndex = prefs[Keys.TCU_GEAR_BYTE_INDEX] ?: defaults.tcuConfig.gearByteIndex,
+                    useGearFallback = prefs[Keys.TCU_USE_FALLBACK] ?: defaults.tcuConfig.useGearFallback
+                ),
+                thresholds = AlertThresholds(
+                    coolantWarnMin = prefs[Keys.COOLANT_WARN] ?: defaults.thresholds.coolantWarnMin,
+                    coolantDangerMin = prefs[Keys.COOLANT_DANGER] ?: defaults.thresholds.coolantDangerMin,
+                    atfWarnMin = prefs[Keys.ATF_WARN] ?: defaults.thresholds.atfWarnMin,
+                    atfDangerMin = prefs[Keys.ATF_DANGER] ?: defaults.thresholds.atfDangerMin
+                )
+            )
+        }
+
+    val runtimeConfigFlow: Flow<PollingRuntimeConfig> = appSettingsFlow.map { settings ->
+        PollingRuntimeConfig(
+            useMockMode = settings.useMockMode,
+            baudRate = settings.baudRate,
+            tcuConfig = settings.tcuConfig
+        )
+    }
+
+    suspend fun setUseMockMode(enabled: Boolean) {
+        context.obdDataStore.edit { it[Keys.USE_MOCK_MODE] = enabled }
+    }
+
+    suspend fun setBaudRate(baudRate: Int) {
+        context.obdDataStore.edit { it[Keys.BAUD_RATE] = baudRate }
+    }
+
+    suspend fun updateTcuConfig(config: TcuConfig) {
+        context.obdDataStore.edit { prefs ->
+            prefs[Keys.TCU_HEADER] = config.header.trim().uppercase()
+            prefs[Keys.TCU_PID] = config.pid.trim().uppercase()
+            prefs[Keys.TCU_ATF_BYTE_INDEX] = config.atfByteIndex.coerceIn(0, 64)
+            prefs[Keys.TCU_ATF_OFFSET] = config.atfOffset
+            prefs[Keys.TCU_GEAR_BYTE_INDEX] = config.gearByteIndex.coerceIn(0, 64)
+            prefs[Keys.TCU_USE_FALLBACK] = config.useGearFallback
+        }
+    }
+
+    suspend fun updateThresholds(thresholds: AlertThresholds) {
+        context.obdDataStore.edit { prefs ->
+            prefs[Keys.COOLANT_WARN] = thresholds.coolantWarnMin
+            prefs[Keys.COOLANT_DANGER] = thresholds.coolantDangerMin
+            prefs[Keys.ATF_WARN] = thresholds.atfWarnMin
+            prefs[Keys.ATF_DANGER] = thresholds.atfDangerMin
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        context.obdDataStore.edit { it.clear() }
+    }
+}
+3. ui/theme/Theme.kt
+Высококонтрастная ночная палитра, чтобы экран не слепил в тёмное время суток.
+package com.northdevstudio.santafeobd.ui.theme
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+object ObdPalette {
+    val Background = Color(0xFF0B0E14)
+    val CardSurface = Color(0xFF141923)
+    val CardBorder = Color(0xFF232B3A)
+    val TextPrimary = Color(0xFFF3F6FC)
+    val TextSecondary = Color(0xFF8B97AD)
+
+    val ColdBlue = Color(0xFF38BDF8)
+    val NormalGreen = Color(0xFF22C55E)
+    val WarnOrange = Color(0xFFF59E0B)
+    val DangerRed = Color(0xFFEF4444)
+    val AccentCyan = Color(0xFF06B6D4)
+}
+
+private val AutomotiveDarkScheme = darkColorScheme(
+    primary = ObdPalette.AccentCyan,
+    background = ObdPalette.Background,
+    surface = ObdPalette.CardSurface,
+    onBackground = ObdPalette.TextPrimary,
+    onSurface = ObdPalette.TextPrimary,
+    error = ObdPalette.DangerRed
+)
+
+@Composable
+fun SantaFeObdTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = AutomotiveDarkScheme,
+        content = content
+    )
+}
+4. ui/dashboard/DashboardScreen.kt
+Адаптивная горизонтальная сетка без вертикального скролла (под 1280x720 и 2000x1200):
+
+Верхний ряд (weight 1.25f): Скорость (км/ч) | Обороты (RPM + 24-сегментная шкала тахометра) | Крупный индикатор текущей передачи.
+
+Нижний ряд (weight 1f): Температура ОЖ | Температура АКПП (обе карточки меняют цвет по порогам и пульсируют рамкой при перегреве).
+
+Все числовые поля используют fontFeatureSettings = "tnum", чтобы цифры не «прыгали» на скорости.
+package com.northdevstudio.santafeobd.ui.dashboard
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.northdevstudio.santafeobd.data.settings.AppSettings
+import com.northdevstudio.santafeobd.di.AppContainer
+import com.northdevstudio.santafeobd.domain.model.AlertThresholds
+import com.northdevstudio.santafeobd.domain.model.ConnectionState
+import com.northdevstudio.santafeobd.domain.model.GearState
+import com.northdevstudio.santafeobd.domain.model.TelemetryState
+import com.northdevstudio.santafeobd.ui.theme.ObdPalette
+
+@Composable
+fun DashboardScreen(
+    appContainer: AppContainer,
+    onOpenTerminal: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val telemetry by appContainer.pollingController.telemetry.collectAsState()
+    val settings by appContainer.settingsRepository.appSettingsFlow
+        .collectAsState(initial = AppSettings())
+
+    DashboardContent(
+        telemetry = telemetry,
+        thresholds = settings.thresholds,
+        onReconnect = { appContainer.pollingController.reconnectNow() },
+        onOpenTerminal = onOpenTerminal,
+        onOpenSettings = onOpenSettings
+    )
+}
+
+@Composable
+private fun DashboardContent(
+    telemetry: TelemetryState,
+    thresholds: AlertThresholds,
+    onReconnect: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObdPalette.Background)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        DashboardTopBar(
+            telemetry = telemetry,
+            onReconnect = onReconnect,
+            onOpenTerminal = onOpenTerminal,
+            onOpenSettings = onOpenSettings
+        )
+
+        // Верхний ряд: Скорость + Обороты + Передача
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1.25f),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SpeedCard(
+                speedKmh = telemetry.speedKmh,
+                modifier = Modifier
+                    .weight(1.1f)
+                    .fillMaxHeight()
+            )
+            RpmCard(
+                rpm = telemetry.rpm,
+                redline = thresholds.rpmRedline,
+                modifier = Modifier
+                    .weight(1.5f)
+                    .fillMaxHeight()
+            )
+            GearCard(
+                gear = telemetry.gear,
+                modifier = Modifier
+                    .weight(0.85f)
+                    .fillMaxHeight()
+            )
+        }
+
+        // Нижний ряд: Температура ОЖ + Температура АКПП
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            TemperatureCard(
+                title = "ТЕМПЕРАТУРА ОЖ",
+                tempC = telemetry.coolantTempC,
+                coldMax = thresholds.coolantColdMax,
+                warnMin = thresholds.coolantWarnMin,
+                dangerMin = thresholds.coolantDangerMin,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+            TemperatureCard(
+                title = "ТЕМПЕРАТУРА АКПП (ATF)",
+                tempC = telemetry.atfTempC,
+                coldMax = thresholds.atfColdMax,
+                warnMin = thresholds.atfWarnMin,
+                dangerMin = thresholds.atfDangerMin,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardTopBar(
+    telemetry: TelemetryState,
+    onReconnect: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val (statusText, statusColor) = when (val st = telemetry.connectionState) {
+        ConnectionState.Connected -> {
+            if (telemetry.isMockMode) "Эмулятор OK" to ObdPalette.AccentCyan
+            else "USB CH340 OK" to ObdPalette.NormalGreen
+        }
+        ConnectionState.Connecting -> "Подключение..." to ObdPalette.WarnOrange
+        ConnectionState.Initializing -> "Инициализация ELM..." to ObdPalette.WarnOrange
+        ConnectionState.Reconnecting -> "Поиск адаптера..." to ObdPalette.WarnOrange
+        ConnectionState.WaitingForPermission -> "Ждём USB-доступ..." to ObdPalette.WarnOrange
+        ConnectionState.Disconnected -> "Отключён" to ObdPalette.TextSecondary
+        is ConnectionState.Error -> st.message to ObdPalette.DangerRed
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Column {
+                Text(
+                    text = statusText,
+                    color = ObdPalette.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val subtitle = telemetry.lastError
+                    ?: "Частота опроса: ${"%.1f".format(telemetry.pollingHz)} Гц"
+                Text(
+                    text = subtitle,
+                    color = if (telemetry.lastError != null) ObdPalette.WarnOrange else ObdPalette.TextSecondary,
+                    fontSize = 13.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TopBarActionButton(label = "Переподкл.", onClick = onReconnect)
+            TopBarActionButton(label = "Терминал", onClick = onOpenTerminal)
+            TopBarActionButton(label = "Настройки", onClick = onOpenSettings)
+        }
+    }
+}
+
+@Composable
+private fun TopBarActionButton(label: String, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = Modifier.height(56.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = ObdPalette.CardSurface,
+            contentColor = ObdPalette.TextPrimary
+        ),
+        border = BorderStroke(1.dp, ObdPalette.CardBorder)
+    ) {
+        Text(text = label, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun SpeedCard(speedKmh: Int?, modifier: Modifier = Modifier) {
+    DashboardCard(modifier = modifier) {
+        Text(
+            text = "СКОРОСТЬ",
+            color = ObdPalette.TextSecondary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.sp
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = speedKmh?.toString() ?: "—",
+                    color = ObdPalette.TextPrimary,
+                    fontSize = 96.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "км/ч",
+                    color = ObdPalette.TextSecondary,
+                    fontSize = 22.sp,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RpmCard(rpm: Int?, redline: Int, modifier: Modifier = Modifier) {
+    val safeRpm = rpm ?: 0
+    val isRedline = safeRpm >= redline
+    val valueColor by animateColorAsState(
+        targetValue = if (isRedline) ObdPalette.DangerRed else ObdPalette.TextPrimary,
+        label = "rpmColor"
+    )
+
+    DashboardCard(
+        modifier = modifier,
+        borderColor = if (isRedline) ObdPalette.DangerRed else ObdPalette.CardBorder
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "ОБОРОТЫ ДВИГАТЕЛЯ",
+                color = ObdPalette.TextSecondary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp
+            )
+            Text(
+                text = "об/мин",
+                color = ObdPalette.TextSecondary,
+                fontSize = 15.sp
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = rpm?.toString() ?: "—",
+                color = valueColor,
+                fontSize = 84.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+
+        RpmSegmentedBar(rpm = safeRpm, maxRpm = 7000, redline = redline)
+    }
+}
+
+@Composable
+private fun RpmSegmentedBar(rpm: Int, maxRpm: Int, redline: Int) {
+    val segments = 24
+    val activeSegments = ((rpm.toFloat() / maxRpm.toFloat()) * segments)
+        .toInt()
+        .coerceIn(0, segments)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for (i in 0 until segments) {
+            val segmentRpm = ((i + 1).toFloat() / segments) * maxRpm
+            val litColor = when {
+                segmentRpm >= redline -> ObdPalette.DangerRed
+                segmentRpm >= redline * 0.78f -> ObdPalette.WarnOrange
+                else -> ObdPalette.AccentCyan
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (i < activeSegments) litColor else Color(0xFF1F2736))
+            )
+        }
+    }
+}
+
+@Composable
+private fun GearCard(gear: GearState, modifier: Modifier = Modifier) {
+    val accentColor = when (gear) {
+        GearState.R -> ObdPalette.WarnOrange
+        GearState.P, GearState.N -> ObdPalette.TextSecondary
+        GearState.Unknown -> ObdPalette.TextSecondary
+        else -> ObdPalette.AccentCyan
+    }
+
+    DashboardCard(modifier = modifier) {
+        Text(
+            text = "ПЕРЕДАЧА",
+            color = ObdPalette.TextSecondary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.sp
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = gear.label,
+                color = accentColor,
+                fontSize = 104.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun TemperatureCard(
+    title: String,
+    tempC: Int?,
+    coldMax: Int,
+    warnMin: Int,
+    dangerMin: Int,
+    modifier: Modifier = Modifier
+) {
+    val isDanger = tempC != null && tempC >= dangerMin
+    val stateColor = when {
+        tempC == null -> ObdPalette.TextSecondary
+        tempC >= dangerMin -> ObdPalette.DangerRed
+        tempC >= warnMin -> ObdPalette.WarnOrange
+        tempC <= coldMax -> ObdPalette.ColdBlue
+        else -> ObdPalette.NormalGreen
+    }
+    val statusBadge = when {
+        tempC == null -> "Нет данных"
+        tempC >= dangerMin -> "ПЕРЕГРЕВ"
+        tempC >= warnMin -> "Повышенная"
+        tempC <= coldMax -> "Прогрев"
+        else -> "Норма"
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "tempAlertPulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+
+    val animatedBorder = when {
+        isDanger -> ObdPalette.DangerRed.copy(alpha = pulseAlpha)
+        tempC != null && tempC >= warnMin -> ObdPalette.WarnOrange
+        else -> ObdPalette.CardBorder
+    }
+
+    DashboardCard(
+        modifier = modifier,
+        borderColor = animatedBorder,
+        borderWidthDp = if (isDanger) 3f else 1.5f
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = ObdPalette.TextSecondary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp
+            )
+            Surface(
+                color = stateColor.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = statusBadge,
+                    color = stateColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = tempC?.toString() ?: "—",
+                    color = stateColor,
+                    fontSize = 86.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "°C",
+                    color = stateColor.copy(alpha = 0.8f),
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(bottom = 14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardCard(
+    modifier: Modifier = Modifier,
+    borderColor: Color = ObdPalette.CardBorder,
+    borderWidthDp: Float = 1.5f,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        color = ObdPalette.CardSurface,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(borderWidthDp.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            content = content
+        )
+    }
+}
+5. ui/terminal/TerminalScreen.kt
+Инструмент для калибровки блока АКПП 7E1 прямо на экране Teyes CC3:
+
+При открытии ставит PollingController на паузу (pausePolling()), при закрытии автоматически возобновляет (resumePolling()).
+
+Для каждого входящего RX-кадра прогоняет его через IsoTpAssembler и сразу печатает строку вида [00]=61 [01]=02 [02]=... [10]=5E, чтобы за минуту вычислить байты температуры ATF и передачи.
+
+Сохраняет весь лог в системную папку Downloads через MediaStore.Downloads (на Android 10+ / Teyes CC3 разрешения на память не требуются).
+package com.northdevstudio.santafeobd.ui.terminal
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.northdevstudio.santafeobd.data.obd.LogDirection
+import com.northdevstudio.santafeobd.data.obd.TerminalLogEntry
+import com.northdevstudio.santafeobd.di.AppContainer
+import com.northdevstudio.santafeobd.domain.parser.IsoTpAssembler
+import com.northdevstudio.santafeobd.ui.theme.ObdPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private data class FormattedTerminalLine(
+    val id: Long,
+    val timeLabel: String,
+    val direction: LogDirection,
+    val rawText: String,
+    val decodedBytes: String?
+)
+
+private val QUICK_COMMANDS = listOf(
+    "ATZ",
+    "ATSH 7E0",
+    "ATSH 7E1",
+    "0105",
+    "2101",
+    "2102",
+    "2105",
+    "2106"
+)
+
+@Composable
+fun TerminalScreen(
+    appContainer: AppContainer,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+
+    val logLines = remember { mutableStateListOf<FormattedTerminalLine>() }
+    var nextId by remember { mutableStateOf(1L) }
+    var commandInput by remember { mutableStateOf("") }
+    var saveStatus by remember { mutableStateOf<String?>(null) }
+
+    // Останавливаем фоновый опрос при входе и возобновляем при выходе
+    DisposableEffect(Unit) {
+        appContainer.pollingController.pausePolling()
+        onDispose {
+            appContainer.pollingController.resumePolling()
+        }
+    }
+
+    // Подписка на сырой поток команд TX/RX из Elm327Client
+    LaunchedEffect(Unit) {
+        appContainer.elmClient.logs.collect { entry: TerminalLogEntry ->
+            val decoded = if (entry.direction == LogDirection.RX) {
+                IsoTpAssembler.assemble(entry.rawText)?.let { payload ->
+                    if (payload.isNotEmpty()) IsoTpAssembler.formatIndexedBytes(payload) else null
+                }
+            } else {
+                null
+            }
+
+            logLines.add(
+                FormattedTerminalLine(
+                    id = nextId++,
+                    timeLabel = timeFormat.format(Date(entry.timestampMs)),
+                    direction = entry.direction,
+                    rawText = entry.rawText,
+                    decodedBytes = decoded
+                )
+            )
+            if (logLines.size > 400) {
+                logLines.removeAt(0)
+            }
+            if (logLines.isNotEmpty()) {
+                listState.animateScrollToItem(logLines.lastIndex)
+            }
+        }
+    }
+
+    fun sendCmd(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            appContainer.elmClient.sendRawCommand(trimmed)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObdPalette.Background)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Верхняя панель
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onBack,
+                    modifier = Modifier.height(56.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = ObdPalette.CardSurface,
+                        contentColor = ObdPalette.TextPrimary
+                    ),
+                    border = BorderStroke(1.dp, ObdPalette.CardBorder)
+                ) {
+                    Text("Назад", fontSize = 16.sp)
+                }
+
+                Column {
+                    Text(
+                        text = "OBD-терминал (опрос на паузе)",
+                        color = ObdPalette.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (saveStatus != null) {
+                        Text(
+                            text = saveStatus!!,
+                            color = ObdPalette.NormalGreen,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        logLines.clear()
+                        saveStatus = null
+                    },
+                    modifier = Modifier.height(56.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = ObdPalette.CardSurface,
+                        contentColor = ObdPalette.TextPrimary
+                    ),
+                    border = BorderStroke(1.dp, ObdPalette.CardBorder)
+                ) {
+                    Text("Очистить", fontSize = 15.sp)
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        scope.launch {
+                            val snapshot = logLines.toList()
+                            val result = saveLogToDownloads(context, snapshot)
+                            saveStatus = result.fold(
+                                onSuccess = { fileName -> "Сохранено в Downloads/$fileName" },
+                                onFailure = { err -> "Ошибка сохранения: ${err.message}" }
+                            )
+                        }
+                    },
+                    modifier = Modifier.height(56.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = ObdPalette.CardSurface,
+                        contentColor = ObdPalette.AccentCyan
+                    ),
+                    border = BorderStroke(1.dp, ObdPalette.AccentCyan.copy(alpha = 0.5f))
+                ) {
+                    Text("Сохранить лог", fontSize = 15.sp)
+                }
+            }
+        }
+
+        // Быстрые пресеты для калибровки 7E1
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QUICK_COMMANDS.forEach { preset ->
+                FilledTonalButton(
+                    onClick = { sendCmd(preset) },
+                    modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = ObdPalette.CardSurface,
+                        contentColor = ObdPalette.AccentCyan
+                    ),
+                    border = BorderStroke(1.dp, ObdPalette.CardBorder)
+                ) {
+                    Text(
+                        text = preset,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+            }
+        }
+
+        // Лог TX/RX с индексацией байтов
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            color = Color(0xFF070A0F),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, ObdPalette.CardBorder)
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(logLines, key = { it.id }) { line ->
+                    val prefixColor = when (line.direction) {
+                        LogDirection.TX -> ObdPalette.AccentCyan
+                        LogDirection.RX -> ObdPalette.NormalGreen
+                        LogDirection.INFO -> ObdPalette.WarnOrange
+                        LogDirection.ERROR -> ObdPalette.DangerRed
+                    }
+                    Column {
+                        Text(
+                            text = "${line.timeLabel}  ${line.direction.name}  ${line.rawText}",
+                            color = prefixColor,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 14.sp
+                        )
+                        if (line.decodedBytes != null) {
+                            Text(
+                                text = "   BYTES: ${line.decodedBytes}",
+                                color = ObdPalette.TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Поле ручного ввода команды
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = commandInput,
+                onValueChange = { commandInput = it.uppercase() },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        "Команда ELM / OBD (например, ATSH 7E1 или 2102)",
+                        color = ObdPalette.TextSecondary
+                    )
+                },
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 16.sp,
+                    color = ObdPalette.TextPrimary
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ObdPalette.AccentCyan,
+                    unfocusedBorderColor = ObdPalette.CardBorder,
+                    focusedContainerColor = ObdPalette.CardSurface,
+                    unfocusedContainerColor = ObdPalette.CardSurface
+                ),
+                shape = RoundedCornerShape(14.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Button(
+                onClick = {
+                    sendCmd(commandInput)
+                    commandInput = ""
+                },
+                modifier = Modifier.height(56.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ObdPalette.AccentCyan,
+                    contentColor = Color(0xFF061018)
+                )
+            ) {
+                Text("Отправить", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private suspend fun saveLogToDownloads(
+    context: Context,
+    lines: List<FormattedTerminalLine>
+): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = "santafe_obd_$stamp.txt"
+        val body = buildString {
+            lines.forEach { line ->
+                appendLine("${line.timeLabel} [${line.direction.name}] ${line.rawText}")
+                if (line.decodedBytes != null) {
+                    appendLine("    BYTES: ${line.decodedBytes}")
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Не удалось создать файл в MediaStore.Downloads")
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(body.toByteArray(Charsets.UTF_8))
+            } ?: error("Не удалось открыть поток записи")
+        } else {
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: context.filesDir
+            File(dir, fileName).writeText(body, Charsets.UTF_8)
+        }
+        fileName
+    }
+}
+Проверка сборки на этом этапе
+Чтобы MainActivity скомпилировался прямо сейчас, остаётся только экран настроек (SettingsScreen.kt) и 20-строчный роутер AppNavGraph.kt с тремя маршрутами (dashboard, terminal, settings). После этого в MockObdTransport уже можно запускать APK на эмуляторе или телефоне в горизонтальном режиме и сразу увидеть живую приборку и декодер байтов в терминале.

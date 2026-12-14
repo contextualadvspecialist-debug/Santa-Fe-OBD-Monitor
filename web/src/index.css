@@ -1,0 +1,606 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-telemetry: 'Helios', 'HeliosC', 'Helvetica Neue', 'Arimo', sans-serif;
+  --telemetry-weight: 700;
+}
+
+:root,
+[data-theme="dark"] {
+  /* Night Cockpit — «Ночной кокпит» */
+  --bg-backdrop: #07090d;
+  --bg-shell: #0b0e14;
+  --bg-sidebar: #080b10;
+  --bg-topbar: #0b0e14;
+  --bg-card: #141923;
+  --bg-card-recessed: #0d1119;
+  --bg-hover: rgba(230, 237, 245, 0.04);
+  --border-subtle: #232b3a;
+  --border-divider: #1e2532;
+  --text-primary: #e6edf5;
+  --text-secondary: #7e8b9f;
+  --text-muted: #647287;
+
+  /* Primary Accent (Night: Ice Blue matching Santa Fe interior lighting) */
+  --accent: #38bdf8;
+  --accent-bright: #38bdf8;
+  --accent-soft: #102636;
+  --accent-border: #38bdf8;
+  --accent-on-solid: #071520;
+
+  /* Tachometer tracks */
+  --rpm-track: #1f2735;
+  --rpm-track-warn: rgba(251, 191, 36, 0.22);
+  --rpm-track-crit: rgba(248, 113, 113, 0.24);
+  --rpm-tick: #2c374b;
+
+  /* Semantic: Cold / Warmup */
+  --status-cold: #38bdf8;
+  --status-cold-badge-bg: #102636;
+  --status-cold-badge-text: #38bdf8;
+  --status-cold-badge-border: rgba(56, 189, 248, 0.35);
+
+  /* Semantic: Normal */
+  --status-ok: #34d399;
+  --status-ok-badge-bg: #112a24;
+  --status-ok-badge-text: #34d399;
+  --status-ok-badge-border: rgba(52, 211, 153, 0.32);
+
+  /* Semantic: Elevated / Warning */
+  --status-warn: #fbbf24;
+  --status-warn-badge-bg: #2b2313;
+  --status-warn-badge-text: #fbbf24;
+  --status-warn-badge-border: rgba(234, 179, 8, 0.45);
+  --status-warn-card-bg: #1a1915;
+  --status-warn-card-border: #eab308;
+
+  /* Semantic: Critical / Error */
+  --status-crit: #f87171;
+  --status-crit-badge-bg: #32161b;
+  --status-crit-badge-text: #f87171;
+  --status-crit-badge-border: rgba(239, 68, 68, 0.48);
+  --status-crit-card-bg: #1f1418;
+  --status-crit-card-border: #ef4444;
+
+  /* Header OBD-II ECU connected indicator (decoupled neutral sage-green) */
+  --obd-ok-bg: #101c1a;
+  --obd-ok-border: #213933;
+  --obd-ok-text: #7db5a3;
+  --obd-ok-dot: #34d399;
+
+  --shadow-bezel: 0 24px 80px rgba(0, 0, 0, 0.72);
+  --shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.7);
+  --hud-drum-bg: linear-gradient(180deg, #06090f 0%, #0e1420 26%, #131c2b 52%, #0c121d 80%, #06080d 100%);
+  --hud-drum-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.72), inset 0 -3px 7px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --hud-drum-vignette: linear-gradient(90deg, rgba(5, 8, 13, 0.94) 0%, rgba(7, 11, 18, 0.65) 14%, rgba(7, 11, 18, 0.14) 28%, transparent 44%, transparent 56%, rgba(7, 11, 18, 0.14) 72%, rgba(7, 11, 18, 0.65) 86%, rgba(5, 8, 13, 0.94) 100%);
+  --hud-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 38%, transparent 48%);
+  --scrollbar-thumb: #232e40;
+  --scrollbar-thumb-hover: #334158;
+
+  /* Unified OEM Card Surface (Night Graphite + Metallic Bevel) */
+  --oem-card-bg: radial-gradient(
+    125% 85% at 50% 0%,
+    rgba(44, 62, 90, 0.28) 0%,
+    rgba(20, 27, 39, 0.95) 55%,
+    #0e131d 100%
+  );
+  --oem-card-border: rgba(132, 158, 194, 0.22);
+  --oem-card-border-hi: rgba(214, 232, 255, 0.24);
+  --oem-card-shadow:
+    inset 0 1px 0 rgba(218, 236, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.48),
+    0 10px 26px rgba(0, 0, 0, 0.42);
+  --oem-card-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.048) 0%,
+    rgba(255, 255, 255, 0) 24%
+  );
+  --oem-card-divider: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.04) 0%,
+    rgba(148, 163, 184, 0.24) 20%,
+    rgba(148, 163, 184, 0.24) 80%,
+    rgba(148, 163, 184, 0.04) 100%
+  );
+}
+
+/* Daylight High-Contrast — «Дневной антиблик» */
+[data-theme="light"] {
+  --bg-backdrop: #cfd8e3;
+  --bg-shell: #e6ebf1;
+  --bg-sidebar: #dce3ec;
+  --bg-topbar: #e6ebf1;
+  --bg-card: #ffffff;
+  --bg-card-recessed: #eff3f8;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --border-subtle: #c8d2e0;
+  --border-divider: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #526075;
+  --text-muted: #64748b;
+
+  /* Primary Accent (Day: Dense Sapphire for anti-glare readability) */
+  --accent: #0369a1;
+  --accent-bright: #0369a1;
+  --accent-soft: #e0f2fe;
+  --accent-border: #0369a1;
+  --accent-on-solid: #ffffff;
+
+  /* Tachometer tracks */
+  --rpm-track: #d5dde8;
+  --rpm-track-warn: rgba(245, 158, 11, 0.28);
+  --rpm-track-crit: rgba(239, 68, 68, 0.25);
+  --rpm-tick: #b6c2d2;
+
+  /* Semantic: Cold / Warmup */
+  --status-cold: #0284c7;
+  --status-cold-badge-bg: #e0f2fe;
+  --status-cold-badge-text: #075985;
+  --status-cold-badge-border: rgba(3, 105, 161, 0.35);
+
+  /* Semantic: Normal */
+  --status-ok: #047857;
+  --status-ok-badge-bg: #d1fae5;
+  --status-ok-badge-text: #065f46;
+  --status-ok-badge-border: rgba(4, 120, 87, 0.3);
+
+  /* Semantic: Elevated / Warning */
+  --status-warn: #c76700;
+  --status-warn-badge-bg: #fef3c7;
+  --status-warn-badge-text: #92400e;
+  --status-warn-badge-border: rgba(245, 158, 11, 0.55);
+  --status-warn-card-bg: #fffbeb;
+  --status-warn-card-border: #f59e0b;
+
+  /* Semantic: Critical / Error */
+  --status-crit: #dc2626;
+  --status-crit-badge-bg: #fee2e2;
+  --status-crit-badge-text: #991b1b;
+  --status-crit-badge-border: rgba(239, 68, 68, 0.5);
+  --status-crit-card-bg: #fef2f2;
+  --status-crit-card-border: #ef4444;
+
+  /* Header OBD-II ECU connected indicator (decoupled neutral sage-green) */
+  --obd-ok-bg: #e2efe9;
+  --obd-ok-border: #afc8bd;
+  --obd-ok-text: #295649;
+  --obd-ok-dot: #047857;
+
+  --shadow-bezel: 0 20px 60px rgba(15, 23, 42, 0.18);
+  --shadow-popover: 0 18px 44px rgba(15, 23, 42, 0.16);
+  --hud-drum-bg: linear-gradient(180deg, #d7e0eb 0%, #eef3f9 24%, #ffffff 52%, #ebf1f8 82%, #d2dce8 100%);
+  --hud-drum-shadow: inset 0 3px 7px rgba(15, 23, 42, 0.16), inset 0 -2px 6px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --hud-drum-vignette: linear-gradient(90deg, rgba(203, 213, 225, 0.96) 0%, rgba(215, 224, 235, 0.72) 14%, rgba(226, 232, 240, 0.18) 28%, transparent 44%, transparent 56%, rgba(226, 232, 240, 0.18) 72%, rgba(215, 224, 235, 0.72) 86%, rgba(203, 213, 225, 0.96) 100%);
+  --hud-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.18) 38%, transparent 50%);
+  --scrollbar-thumb: #b7c3d3;
+  --scrollbar-thumb-hover: #94a3b8;
+
+  /* Unified OEM Card Surface (Daytime Matte Anodized Aluminum) */
+  --oem-card-bg: radial-gradient(
+    118% 85% at 50% 0%,
+    #ffffff 0%,
+    #f4f7fb 58%,
+    #e9eff7 100%
+  );
+  --oem-card-border: rgba(148, 163, 184, 0.52);
+  --oem-card-border-hi: rgba(255, 255, 255, 0.96);
+  --oem-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(148, 163, 184, 0.28),
+    0 8px 22px rgba(15, 23, 42, 0.075);
+  --oem-card-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.76) 0%,
+    rgba(255, 255, 255, 0) 28%
+  );
+  --oem-card-divider: linear-gradient(
+    90deg,
+    rgba(100, 116, 139, 0.04) 0%,
+    rgba(100, 116, 139, 0.26) 20%,
+    rgba(100, 116, 139, 0.26) 80%,
+    rgba(100, 116, 139, 0.04) 100%
+  );
+}
+
+/* Optional accent theme overrides (theme-aware for both Night & Day) */
+[data-theme="dark"][data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-bright: #fbbf24;
+  --accent-soft: #2b2313;
+  --accent-border: #f59e0b;
+  --accent-on-solid: #181004;
+}
+
+[data-theme="light"][data-accent="amber"] {
+  --accent: #b45309;
+  --accent-bright: #b45309;
+  --accent-soft: #fef3c7;
+  --accent-border: #d97706;
+  --accent-on-solid: #ffffff;
+}
+
+[data-theme="dark"][data-accent="emerald"] {
+  --accent: #34d399;
+  --accent-bright: #34d399;
+  --accent-soft: #112a24;
+  --accent-border: #34d399;
+  --accent-on-solid: #051b14;
+}
+
+[data-theme="light"][data-accent="emerald"] {
+  --accent: #047857;
+  --accent-bright: #047857;
+  --accent-soft: #d1fae5;
+  --accent-border: #047857;
+  --accent-on-solid: #ffffff;
+}
+
+[data-theme="dark"][data-accent="ice"] {
+  --accent: #60a5fa;
+  --accent-bright: #93c5fd;
+  --accent-soft: #12243b;
+  --accent-border: #60a5fa;
+  --accent-on-solid: #071324;
+}
+
+[data-theme="light"][data-accent="ice"] {
+  --accent: #1d4ed8;
+  --accent-bright: #1d4ed8;
+  --accent-soft: #dbeafe;
+  --accent-border: #1d4ed8;
+  --accent-on-solid: #ffffff;
+}
+
+/* High-contrast border, scale & secondary-copy refinement (theme-aware) */
+[data-theme="dark"][data-contrast="high"] {
+  --border-subtle: #475873;
+  --border-divider: #36455d;
+  --text-secondary: #a8b7cc;
+  --text-muted: #8a9bb3;
+  --oem-card-border: rgba(168, 192, 224, 0.46);
+  --oem-card-border-hi: rgba(226, 240, 255, 0.46);
+  --oem-card-divider: linear-gradient(
+    90deg,
+    rgba(168, 192, 224, 0.14) 0%,
+    rgba(168, 192, 224, 0.44) 20%,
+    rgba(168, 192, 224, 0.44) 80%,
+    rgba(168, 192, 224, 0.14) 100%
+  );
+}
+
+[data-theme="light"][data-contrast="high"] {
+  --border-subtle: #64748b;
+  --border-divider: #94a3b8;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --oem-card-border: rgba(71, 85, 105, 0.68);
+  --oem-card-border-hi: rgba(100, 116, 139, 0.72);
+  --oem-card-divider: linear-gradient(
+    90deg,
+    rgba(71, 85, 105, 0.14) 0%,
+    rgba(71, 85, 105, 0.48) 20%,
+    rgba(71, 85, 105, 0.48) 80%,
+    rgba(71, 85, 105, 0.14) 100%
+  );
+}
+
+/* Automotive telemetry digit font presets */
+[data-font="helios"] {
+  --font-telemetry: 'Helios', 'HeliosC', 'Helvetica Neue', 'Arimo', sans-serif;
+  --telemetry-weight: 700;
+}
+
+[data-font="tt-fors"] {
+  --font-telemetry: 'TT Fors', 'TT Fors Variable', 'Poppins', sans-serif;
+  --telemetry-weight: 700;
+}
+
+[data-font="tt-commons"] {
+  --font-telemetry: 'TT Commons Pro', 'TT Commons', 'Outfit', sans-serif;
+  --telemetry-weight: 600;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg-backdrop);
+    color: var(--text-primary);
+    overflow-x: hidden;
+  }
+}
+
+.font-telemetry {
+  font-family: var(--font-telemetry);
+  font-weight: var(--telemetry-weight, 700);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.font-ui {
+  font-family: var(--font-sans);
+}
+
+/* Unified OEM Cockpit Card (matches 3D cards on Transmission / EngineHours / Battery) */
+.oem-dashboard-card {
+  position: relative;
+  border-radius: 18px;
+  border: 1px solid var(--oem-card-border);
+  border-top-color: var(--oem-card-border-hi);
+  background: var(--oem-card-bg);
+  box-shadow: var(--oem-card-shadow);
+  overflow: hidden;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+}
+
+.oem-dashboard-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--oem-card-sheen);
+}
+
+.oem-dashboard-card[data-alert="warning"] {
+  border-width: 1.5px;
+  border-color: var(--status-warn-card-border);
+  background: var(--status-warn-card-bg);
+  box-shadow:
+    inset 0 1px 0 rgba(254, 243, 199, 0.2),
+    0 0 20px rgba(245, 158, 11, 0.14),
+    0 10px 24px rgba(0, 0, 0, 0.24);
+}
+
+.oem-dashboard-card[data-alert="critical"] {
+  border-width: 1.5px;
+  border-color: var(--status-crit-card-border);
+  background: var(--status-crit-card-bg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 205, 210, 0.24),
+    0 0 24px rgba(244, 63, 94, 0.2),
+    0 10px 24px rgba(0, 0, 0, 0.28);
+}
+
+.oem-dashboard-card-header--divided {
+  position: relative;
+}
+
+.oem-dashboard-card-header--divided::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--oem-card-divider);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+@keyframes oledRedlinePulse {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes oledWarnPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+.oled-redline-active {
+  animation: oledRedlinePulse 0.16s infinite ease-in-out;
+}
+
+.oled-warn-pulse {
+  animation: oledWarnPulse 0.72s infinite ease-in-out;
+}
+
+/* Realistic Optical Cockpit Stage Effects (compositor-friendly & subtle) */
+@keyframes cockpitPhotonFlow {
+  0% {
+    stroke-dashoffset: 220;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes cockpitIgnitionSweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-115%) skewX(-18deg);
+  }
+  25% {
+    opacity: 0.75;
+  }
+  75% {
+    opacity: 0.45;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(135%) skewX(-18deg);
+  }
+}
+
+@keyframes cockpitBreathGlow {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes cockpitGearOrbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cockpitRedlineCorona {
+  0%, 100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@keyframes cockpitPodShimmer {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0.4;
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.cockpit-photon-flow {
+  animation-name: cockpitPhotonFlow;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.cockpit-ignition-sweep {
+  animation: cockpitIgnitionSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+}
+
+.cockpit-breath-glow {
+  animation: cockpitBreathGlow 3.2s ease-in-out infinite;
+}
+
+.cockpit-gear-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cockpitGearOrbit 18s linear infinite;
+}
+
+.cockpit-redline-corona {
+  animation: cockpitRedlineCorona 0.28s ease-in-out infinite;
+}
+
+.cockpit-pod-shimmer {
+  animation: cockpitPodShimmer 1.4s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both;
+}
+
+/* Dual Dials OEM Micro-Animations (GPU transform & opacity only) */
+@keyframes dualGearPop {
+  0% {
+    opacity: 0.45;
+    transform: scale(1.14) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dualGearFlare {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.7);
+  }
+  28% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.22);
+  }
+}
+
+@keyframes dualShiftPulse {
+  0%, 100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes dualThermalCritPulse {
+  0%, 100% {
+    opacity: 0.24;
+  }
+  50% {
+    opacity: 0.58;
+  }
+}
+
+@keyframes dualThermalIconPulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.dual-gear-pop {
+  animation: dualGearPop 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dual-gear-flare {
+  animation: dualGearFlare 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dual-shift-pulse {
+  animation: dualShiftPulse 340ms ease-in-out infinite;
+}
+
+.dual-thermal-crit-pulse {
+  animation: dualThermalCritPulse 900ms ease-in-out infinite;
+}
+
+.dual-thermal-icon-pulse {
+  animation: dualThermalIconPulse 900ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

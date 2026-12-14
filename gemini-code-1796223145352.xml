@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WCH CH340 / CH340T (0x1A86 : 0x7523) -->
+    <usb-device vendor-id="6790" product-id="29987" />
+    <!-- WCH CH341 / альтернативный PID (0x1A86 : 0x5523) -->
+    <usb-device vendor-id="6790" product-id="21795" />
+    <!-- WCH CH340K / CH340E (0x1A86 : 0x7522) -->
+    <usb-device vendor-id="6790" product-id="29986" />
+</resources>

@@ -1,0 +1,565 @@
+Код Этапа 2 полностью соответствует архитектуре из ТЗ (com.northdevstudio.santafeobd) и готов к вставке в проект. В settings.gradle.kts должен быть подключён maven("[https://jitpack.io](https://jitpack.io)"), а в app/build.gradle.kts — зависимость implementation("com.github.mik3y:usb-serial-for-android:3.8.0").
+
+1. app/src/main/res/xml/device_filter.xml
+Значения vendor-id и product-id в этом файле Android принимает только в десятичной системе (0x1A86 = 6790, 0x7523 = 29987).
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WCH CH340 / CH340T (0x1A86 : 0x7523) -->
+    <usb-device vendor-id="6790" product-id="29987" />
+    <!-- WCH CH341 / альтернативный PID (0x1A86 : 0x5523) -->
+    <usb-device vendor-id="6790" product-id="21795" />
+    <!-- WCH CH340K / CH340E (0x1A86 : 0x7522) -->
+    <usb-device vendor-id="6790" product-id="29986" />
+</resources>
+2. app/src/main/AndroidManifest.xml
+launchMode="singleTop" предотвращает создание дубликатов MainActivity при каждом пробуждении Teyes CC3 из сна и повторной инициализации USB-шины.
+
+XML
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="true" />
+
+    <application
+        android:name=".ObdApp"
+        android:allowBackup="true"
+        android:label="SantaFe OBD"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/device_filter" />
+        </activity>
+
+    </application>
+</manifest>
+3. data/transport/UsbCh340Transport.kt
+Включает интерфейс ObdTransport и реализацию для CH340T. Ключевые детали под автомобильное ГУ:
+
+Используется SystemClock.elapsedRealtime() для таймаутов — резкая синхронизация системного времени по GPS/GSM при запуске Teyes CC3 не сломает чтение.
+
+Перед отправкой новой команды буфер приёма очищается от «хвостов», чтобы ответы разных PID никогда не съезжали относительно запросов.
+
+Автоматическая обработка ACTION_USB_DEVICE_DETACHED (обрыв питания при выключении зажигания).
+package com.northdevstudio.santafeobd.data.transport
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.ProbeTable
+import com.hoho.android.usbserial.driver.UsbSerialDriver
+import com.hoho.android.usbserial.driver.UsbSerialPort
+import com.hoho.android.usbserial.driver.UsbSerialProber
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+
+interface ObdTransport {
+    val isConnected: StateFlow<Boolean>
+    suspend fun connect(baudRate: Int): Result<Unit>
+    suspend fun disconnect()
+    suspend fun write(data: ByteArray)
+    suspend fun readUntilPrompt(prompt: Char = '>', timeoutMs: Long = 1000L): String
+}
+
+class UsbCh340Transport(
+    private val context: Context
+) : ObdTransport {
+
+    companion object {
+        private const val ACTION_USB_PERMISSION =
+            "com.northdevstudio.santafeobd.USB_PERMISSION"
+        private const val WCH_VENDOR_ID = 0x1A86
+        private const val CH340_PID = 0x7523
+        private const val CH341_PID = 0x5523
+        private const val CH340K_PID = 0x7522
+
+        private const val WRITE_TIMEOUT_MS = 500
+        private const val READ_CHUNK_TIMEOUT_MS = 100
+        private const val PERMISSION_TIMEOUT_MS = 15_000L
+    }
+
+    private val usbManager: UsbManager =
+        context.getSystemService(Context.USB_SERVICE) as UsbManager
+
+    private val _isConnected = MutableStateFlow(false)
+    override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    @Volatile
+    private var serialPort: UsbSerialPort? = null
+
+    @Volatile
+    private var activeDeviceId: Int? = null
+
+    private var detachReceiverRegistered = false
+
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            val detachedDevice = intent.getUsbDeviceExtra()
+            if (detachedDevice == null || detachedDevice.deviceId == activeDeviceId) {
+                closePortSafely()
+            }
+        }
+    }
+
+    override suspend fun connect(baudRate: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        disconnect()
+
+        val driver = findCh340Driver()
+            ?: return@withContext Result.failure(
+                IOException("USB-адаптер CH340 не найден. Проверьте подключение OTG.")
+            )
+
+        val device = driver.device
+        if (!usbManager.hasPermission(device)) {
+            val granted = requestUsbPermission(device)
+            if (!granted) {
+                return@withContext Result.failure(
+                    SecurityException("Нет разрешения Android на доступ к USB-адаптеру.")
+                )
+            }
+        }
+
+        val connection = usbManager.openDevice(device)
+            ?: return@withContext Result.failure(
+                IOException("Не удалось открыть USB-соединение с устройством.")
+            )
+
+        val port = driver.ports.firstOrNull()
+            ?: run {
+                connection.close()
+                return@withContext Result.failure(IOException("У USB-драйвера нет доступных портов."))
+            }
+
+        return@withContext try {
+            port.open(connection)
+            port.setParameters(
+                baudRate,
+                UsbSerialPort.DATABITS_8,
+                UsbSerialPort.STOPBITS_1,
+                UsbSerialPort.PARITY_NONE
+            )
+            // Некоторые платы CH340T требуют DTR/RTS для стабильной линии UART
+            runCatching {
+                port.dtr = true
+                port.rts = true
+            }
+            runCatching {
+                port.purgeHwBuffers(true, true)
+            }
+
+            serialPort = port
+            activeDeviceId = device.deviceId
+            registerDetachReceiver()
+            _isConnected.value = true
+            Result.success(Unit)
+        } catch (e: Exception) {
+            runCatching { port.close() }
+            runCatching { connection.close() }
+            closePortSafely()
+            Result.failure(IOException("Ошибка инициализации порта CH340: ${e.message}", e))
+        }
+    }
+
+    override suspend fun disconnect() = withContext(Dispatchers.IO) {
+        unregisterDetachReceiver()
+        closePortSafely()
+    }
+
+    override suspend fun write(data: ByteArray) = withContext(Dispatchers.IO) {
+        val port = serialPort ?: throw IOException("USB-порт не открыт")
+        try {
+            drainRxBuffer(port)
+            port.write(data, WRITE_TIMEOUT_MS)
+        } catch (e: IOException) {
+            closePortSafely()
+            throw e
+        }
+    }
+
+    override suspend fun readUntilPrompt(
+        prompt: Char,
+        timeoutMs: Long
+    ): String = withContext(Dispatchers.IO) {
+        val port = serialPort ?: throw IOException("USB-порт не открыт")
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val buffer = ByteArray(256)
+        val response = StringBuilder()
+
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val remaining = (deadline - SystemClock.elapsedRealtime()).toInt()
+            if (remaining <= 0) break
+
+            val chunkTimeout = minOf(READ_CHUNK_TIMEOUT_MS, remaining)
+            val bytesRead = try {
+                port.read(buffer, chunkTimeout)
+            } catch (e: IOException) {
+                closePortSafely()
+                throw e
+            }
+
+            if (bytesRead > 0) {
+                for (i in 0 until bytesRead) {
+                    val ch = (buffer[i].toInt() and 0xFF).toChar()
+                    if (ch != '\u0000') {
+                        response.append(ch)
+                    }
+                    if (ch == prompt) {
+                        return@withContext response.toString()
+                    }
+                }
+            }
+        }
+
+        throw IOException(
+            "Таймаут ожидания ответа ELM327 (${timeoutMs} мс). Получено: '${response.toString().trim()}'"
+        )
+    }
+
+    private fun findCh340Driver(): UsbSerialDriver? {
+        val defaultDrivers = UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
+        defaultDrivers.firstOrNull { it is Ch34xSerialDriver }?.let { return it }
+
+        val customTable = ProbeTable().apply {
+            addProduct(WCH_VENDOR_ID, CH340_PID, Ch34xSerialDriver::class.java)
+            addProduct(WCH_VENDOR_ID, CH341_PID, Ch34xSerialDriver::class.java)
+            addProduct(WCH_VENDOR_ID, CH340K_PID, Ch34xSerialDriver::class.java)
+        }
+        val customProber = UsbSerialProber(customTable)
+        return customProber.findAllDrivers(usbManager).firstOrNull()
+            ?: defaultDrivers.firstOrNull()
+    }
+
+    private suspend fun requestUsbPermission(device: UsbDevice): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_USB_PERMISSION) return
+                val extraDevice = intent.getUsbDeviceExtra()
+                if (extraDevice == null || extraDevice.deviceId == device.deviceId) {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    deferred.complete(granted)
+                }
+            }
+        }
+
+        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
+        return try {
+            val permissionIntent = Intent(ACTION_USB_PERMISSION).apply {
+                setPackage(context.packageName)
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(context, 0, permissionIntent, flags)
+            usbManager.requestPermission(device, pendingIntent)
+
+            withTimeoutOrNull(PERMISSION_TIMEOUT_MS) { deferred.await() } ?: false
+        } finally {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    private fun drainRxBuffer(port: UsbSerialPort) {
+        val scratch = ByteArray(128)
+        var attempts = 0
+        while (attempts < 4) {
+            val read = runCatching { port.read(scratch, 5) }.getOrDefault(0)
+            if (read <= 0) break
+            attempts++
+        }
+    }
+
+    private fun registerDetachReceiver() {
+        if (detachReceiverRegistered) return
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        ContextCompat.registerReceiver(
+            context,
+            detachReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        detachReceiverRegistered = true
+    }
+
+    private fun unregisterDetachReceiver() {
+        if (!detachReceiverRegistered) return
+        runCatching { context.unregisterReceiver(detachReceiver) }
+        detachReceiverRegistered = false
+    }
+
+    private fun closePortSafely() {
+        val port = serialPort
+        serialPort = null
+        activeDeviceId = null
+        _isConnected.value = false
+        runCatching { port?.close() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.getUsbDeviceExtra(): UsbDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    }
+}
+4. data/obd/Elm327Client.kt
+Обеспечивает строгую синхронную очередь команд через Mutex, кэширует текущий заголовок ATSH (чтобы не терять время на лишние переключения между ЭБУ 7E0 и АКПП 7E1), очищает ответы от SEARCHING... и транслирует весь обмен в SharedFlow для экрана терминала.
+package com.northdevstudio.santafeobd.data.obd
+
+import com.northdevstudio.santafeobd.data.transport.ObdTransport
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+
+enum class LogDirection { TX, RX, INFO, ERROR }
+
+data class TerminalLogEntry(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val direction: LogDirection,
+    val rawText: String
+)
+
+class Elm327Exception(message: String) : IOException(message)
+
+class Elm327Client(
+    private val transportProvider: () -> ObdTransport
+) {
+    companion object {
+        private const val RESET_TIMEOUT_MS = 2500L
+        private const val DEFAULT_TIMEOUT_MS = 1000L
+        private const val INIT_SETTLE_DELAY_MS = 150L
+
+        private val ERROR_TOKENS = listOf(
+            "NO DATA",
+            "UNABLE TO CONNECT",
+            "BUS INIT",
+            "CAN ERROR",
+            "STOPPED",
+            "BUFFER FULL",
+            "ACT ALERT",
+            "LV RESET",
+            "ERROR",
+            "?"
+        )
+    }
+
+    private val mutex = Mutex()
+
+    @Volatile
+    private var currentHeader: String? = null
+
+    private val _logs = MutableSharedFlow<TerminalLogEntry>(
+        replay = 0,
+        extraBufferCapacity = 128
+    )
+    val logs: SharedFlow<TerminalLogEntry> = _logs.asSharedFlow()
+
+    /**
+     * Полная инициализация ELM327 v1.5 под шину CAN 11-bit 500k (Hyundai Santa Fe III DM).
+     */
+    suspend fun initialize(): Result<String> = mutex.withLock {
+        currentHeader = null
+        return@withLock try {
+            val resetResponse = executeLocked("ATZ", RESET_TIMEOUT_MS)
+            delay(INIT_SETTLE_DELAY_MS)
+
+            val initCommands = listOf(
+                "ATE0",   // Выключить эхо
+                "ATL0",   // Выключить переводы строк LF
+                "ATS0",   // Выключить пробелы в HEX для ускорения
+                "ATCAF1", // Автоформатирование CAN / ISO-TP
+                "ATH1",   // Включить заголовки (7E8 / 7E9)
+                "ATSP6",  // ISO 15765-4 CAN 11-bit 500 kbps
+                "ATAT1"   // Адаптивный тайминг
+            )
+
+            for (cmd in initCommands) {
+                val resp = executeLocked(cmd, DEFAULT_TIMEOUT_MS)
+                if (resp.contains("?")) {
+                    emitLog(LogDirection.INFO, "Предупреждение: адаптер не понял $cmd ($resp)")
+                }
+            }
+
+            emitLog(LogDirection.INFO, "ELM327 готов: $resetResponse")
+            Result.success(resetResponse)
+        } catch (e: Exception) {
+            emitLog(LogDirection.ERROR, "Ошибка инициализации ELM327: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Переключает заголовок CAN только если он отличается от текущего.
+     */
+    suspend fun setHeader(header: String): Result<Unit> = mutex.withLock {
+        val normalized = header.trim().uppercase()
+        if (currentHeader == normalized) {
+            return@withLock Result.success(Unit)
+        }
+        return@withLock try {
+            val resp = executeLocked("ATSH $normalized", DEFAULT_TIMEOUT_MS)
+            if (isElmError(resp)) {
+                Result.failure(Elm327Exception("Не удалось сменить заголовок на $normalized: $resp"))
+            } else {
+                currentHeader = normalized
+                Result.success(Unit)
+            }
+        } catch (e: Exception) {
+            currentHeader = null
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Отправка OBD/AT-команды с переключением заголовка (если задан) и проверкой ошибок ELM327.
+     */
+    suspend fun queryPid(
+        command: String,
+        header: String? = null,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+    ): Result<String> = mutex.withLock {
+        return@withLock try {
+            if (header != null) {
+                val normalized = header.trim().uppercase()
+                if (currentHeader != normalized) {
+                    val shResp = executeLocked("ATSH $normalized", DEFAULT_TIMEOUT_MS)
+                    if (isElmError(shResp)) {
+                        return@withLock Result.failure(
+                            Elm327Exception("Ошибка ATSH $normalized: $shResp")
+                        )
+                    }
+                    currentHeader = normalized
+                }
+            }
+
+            val response = executeLocked(command, timeoutMs)
+            if (isElmError(response)) {
+                Result.failure(Elm327Exception("ELM327 ответил ошибкой на $command: $response"))
+            } else {
+                Result.success(response)
+            }
+        } catch (e: Exception) {
+            currentHeader = null
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Сырая команда для экрана OBD-терминала (без автоматического выброса ошибок на NO DATA / ?).
+     */
+    suspend fun sendRawCommand(
+        command: String,
+        timeoutMs: Long = 1500L
+    ): Result<String> = mutex.withLock {
+        val cleaned = command.trim().uppercase()
+        if (cleaned.startsWith("ATSH") || cleaned == "ATZ") {
+            currentHeader = null
+        }
+        return@withLock try {
+            Result.success(executeLocked(cleaned, timeoutMs))
+        } catch (e: Exception) {
+            emitLog(LogDirection.ERROR, "Ошибка команды $cleaned: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun resetHeaderCache() {
+        currentHeader = null
+    }
+
+    private suspend fun executeLocked(command: String, timeoutMs: Long): String {
+        val transport = transportProvider()
+        val cmd = command.trim().uppercase()
+        emitLog(LogDirection.TX, cmd)
+
+        transport.write("$cmd\r".toByteArray(Charsets.US_ASCII))
+        val raw = transport.readUntilPrompt('>', timeoutMs)
+        val cleaned = cleanElmResponse(raw, cmd)
+
+        emitLog(LogDirection.RX, cleaned.ifEmpty { "<пустой ответ>" })
+        return cleaned
+    }
+
+    private fun cleanElmResponse(raw: String, sentCommand: String): String {
+        return raw
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lineSequence()
+            .map { it.replace(">", "").trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.equals(sentCommand, ignoreCase = true) &&
+                    !line.startsWith("SEARCHING", ignoreCase = true)
+            }
+            .joinToString("\n")
+    }
+
+    private fun isElmError(response: String): Boolean {
+        if (response.isBlank()) return true
+        val upper = response.uppercase()
+        return ERROR_TOKENS.any { token ->
+            if (token == "?") upper == "?" else upper.contains(token)
+        }
+    }
+
+    private fun emitLog(direction: LogDirection, text: String) {
+        _logs.tryEmit(TerminalLogEntry(direction = direction, rawText = text))
+    }
+}
+Как быстро проверить этот слой в машине
+Подключите адаптер в разъём OBD2 и кабель в USB-OTG магнитолы, включите зажигание (двигатель можно не заводить).
+
+После вызова transport.connect(38400) и elmClient.initialize() в логах elmClient.logs должно появиться ELM327 v1.5 и OK на все AT-команды.
+
+Если на 38400 приходит таймаут или мусорные символы — переключите скорость на 115200 (некоторые USB-платы CH340T прошиты с завода на 115200).
+
+Тестовый вызов elmClient.queryPid("0105", header = "7E0") должен вернуть строку формата 7E8034105XX (где XX — температура ОЖ в HEX + 40).

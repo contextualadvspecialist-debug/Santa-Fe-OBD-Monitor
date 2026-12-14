@@ -1,0 +1,40 @@
+# Local machine & secrets
+local.properties
+**/local.properties
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Gradle & Android build artifacts
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Node & Vite build artifacts
+node_modules/
+**/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# Agent runtime & large local reference archive (>50 MB)
+.gemini/
+**/.gemini/
+santa-fe-iii-obd-dashboard (3).zip

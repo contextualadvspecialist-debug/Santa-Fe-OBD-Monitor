@@ -1,0 +1,670 @@
+Все четыре модуля стыкуются напрямую с UsbCh340Transport и Elm327Client из предыдущего шага. Главная особенность реализации — IsoTpAssembler работает с включёнными заголовками ATH1 (строго разделяя кадры 7E8 от двигателя и 7E9 от АКПП), а PollingController изолирует ошибки блока АКПП, чтобы некалиброванный PID 7E1 не ломал опрос скорости, оборотов и ОЖ.
+
+1. domain/parser/IsoTpAssembler.kt
+Разбирает ответы ELM327 в трёх форматах: CAN с заголовком ATH1 (одно- и многокадровый ISO-TP 10 xx / 21 / 22), многокадровый вывод с ATH0 (0:, 1:, 2:) и одиночный кадр без заголовка. Встроен хелпер formatIndexedBytes для экрана терминала.
+package com.northdevstudio.santafeobd.domain.parser
+
+object IsoTpAssembler {
+
+    private val HEX_REGEX = Regex("^[0-9A-F]+$")
+
+    /**
+     * Собирает чистую полезную нагрузку OBD/UDS (без CAN ID и байтов ISO-TP PCI).
+     *
+     * Пример входа (ATH1 + ATS0):
+     *   "7E804410C1AF80000" -> [0x41, 0x0C, 0x1A, 0xF8]
+     *
+     * Пример многокадрового входа от АКПП (7E9):
+     *   "7E91014610200010203\n7E9210405060708090A\n7E9220B0C0D0E0F1011"
+     *   -> [0x61, 0x02, 0x00, ... (ровно 20 байт)]
+     */
+    fun assemble(rawResponse: String, expectedCanId: String? = null): ByteArray? {
+        val lines = rawResponse
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lineSequence()
+            .map { it.replace(" ", "").trim().uppercase() }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        if (lines.isEmpty()) return null
+
+        // Вариант 1: формат ELM327 с ATH0 и ATCAF1 (строки вида "014", "0:6102...", "1:...")
+        if (lines.any { it.contains(':') }) {
+            return assembleColonFormat(lines)
+        }
+
+        // Вариант 2: CAN 11-bit с заголовком ATH1 (длина строки нечётная: 3 символа CAN ID + 2*N байт)
+        val framedLines = lines.mapNotNull { parseCan11BitFrame(it) }
+        if (framedLines.isNotEmpty()) {
+            val targetId = expectedCanId?.trim()?.uppercase()
+            val selectedFrames = if (targetId != null) {
+                framedLines.filter { it.canId == targetId }
+            } else {
+                val firstId = framedLines.first().canId
+                framedLines.filter { it.canId == firstId }
+            }
+            if (selectedFrames.isEmpty()) return null
+            return assembleIsoTpFrames(selectedFrames.map { it.data })
+        }
+
+        // Вариант 3: одиночная HEX-строка без заголовка (ATH0), например "410C1AF8"
+        val singleHex = lines.first()
+        if (singleHex.length >= 4 && singleHex.length % 2 == 0 && HEX_REGEX.matches(singleHex)) {
+            return hexToBytes(singleHex)
+        }
+
+        return null
+    }
+
+    /**
+     * Форматирует собранный массив байтов для экрана терминала:
+     * "[00]=61 [01]=02 [02]=1A ..."
+     */
+    fun formatIndexedBytes(payload: ByteArray): String {
+        return payload.indices.joinToString(" ") { idx ->
+            val value = payload[idx].toInt() and 0xFF
+            "[%02d]=%02X".format(idx, value)
+        }
+    }
+
+    private data class CanFrame(val canId: String, val data: ByteArray)
+
+    private fun parseCan11BitFrame(line: String): CanFrame? {
+        // 3 символа 11-bit CAN ID (напр. 7E8/7E9) + от 1 до 8 байт данных (2..16 HEX-символов)
+        if (line.length < 5 || line.length > 19 || line.length % 2 == 0) return null
+        if (!HEX_REGEX.matches(line)) return null
+
+        val canId = line.substring(0, 3)
+        val dataHex = line.substring(3)
+        return CanFrame(canId = canId, data = hexToBytes(dataHex))
+    }
+
+    private fun assembleIsoTpFrames(frames: List<ByteArray>): ByteArray? {
+        if (frames.isEmpty()) return null
+
+        val firstFrame = frames.first()
+        if (firstFrame.isEmpty()) return null
+
+        val pciType = firstFrame[0].toInt() and 0xF0
+
+        // 0x00 — Single Frame (SF): младший ниббл = длина полезной нагрузки (1..7)
+        if (pciType == 0x00) {
+            val length = firstFrame[0].toInt() and 0x0F
+            if (length <= 0 || firstFrame.size < 1 + length) return null
+            return firstFrame.copyOfRange(1, 1 + length)
+        }
+
+        // 0x10 — First Frame (FF): 12-битная общая длина в [0] (младший ниббл) и [1]
+        if (pciType == 0x10) {
+            if (firstFrame.size < 3) return null
+            val totalLength = ((firstFrame[0].toInt() and 0x0F) shl 8) or (firstFrame[1].toInt() and 0xFF)
+            if (totalLength <= 0 || totalLength > 4095) return null
+
+            val buffer = ArrayList<Byte>(totalLength)
+            // В первом кадре полезные данные начинаются с индекса 2
+            for (i in 2 until firstFrame.size) {
+                buffer.add(firstFrame[i])
+            }
+
+            // 0x20 — Consecutive Frames (CF): данные начинаются с индекса 1 (байт 0 — 21, 22..2F, 20..)
+            for (frameIdx in 1 until frames.size) {
+                val frame = frames[frameIdx]
+                if (frame.size < 2) continue
+                val framePci = frame[0].toInt() and 0xF0
+                if (framePci == 0x20) {
+                    for (i in 1 until frame.size) {
+                        buffer.add(frame[i])
+                    }
+                }
+            }
+
+            val finalSize = minOf(totalLength, buffer.size)
+            if (finalSize == 0) return null
+            return ByteArray(finalSize) { buffer[it] }
+        }
+
+        return null
+    }
+
+    private fun assembleColonFormat(lines: List<String>): ByteArray? {
+        var declaredLength: Int? = null
+        val chunks = ArrayList<Pair<Int, ByteArray>>()
+
+        for (line in lines) {
+            val colonIdx = line.indexOf(':')
+            if (colonIdx == -1) {
+                if (line.length in 2..4 && HEX_REGEX.matches(line)) {
+                    declaredLength = line.toIntOrNull(16)
+                }
+            } else {
+                val seq = line.substring(0, colonIdx).toIntOrNull(16) ?: continue
+                val hexPart = line.substring(colonIdx + 1)
+                if (hexPart.length >= 2 && hexPart.length % 2 == 0 && HEX_REGEX.matches(hexPart)) {
+                    chunks.add(seq to hexToBytes(hexPart))
+                }
+            }
+        }
+
+        if (chunks.isEmpty()) return null
+
+        val result = ArrayList<Byte>()
+        for ((_, bytes) in chunks) {
+            for (b in bytes) result.add(b)
+        }
+
+        val finalSize = declaredLength?.let { minOf(it, result.size) } ?: result.size
+        return ByteArray(finalSize) { result[it] }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val len = hex.length / 2
+        val out = ByteArray(len)
+        for (i in 0 until len) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+}
+2. domain/parser/StandardPidParser.kt
+Парсит стандартные PID двигателя (010C, 010D, 0105) из собранного массива байтов 7E8 с проверкой заголовка ответа (0x41 + код PID) и границ адекватности значений.
+package com.northdevstudio.santafeobd.domain.parser
+
+object StandardPidParser {
+
+    private const val MODE_01_RESPONSE = 0x41
+    private const val PID_COOLANT = 0x05
+    private const val PID_RPM = 0x0C
+    private const val PID_SPEED = 0x0D
+
+    /**
+     * PID 010C: Обороты двигателя (RPM) = ((A * 256) + B) / 4
+     */
+    fun parseRpm(rawResponse: String): Int? {
+        val payload = IsoTpAssembler.assemble(rawResponse, expectedCanId = "7E8")
+            ?: IsoTpAssembler.assemble(rawResponse)
+            ?: return null
+
+        if (payload.size < 4) return null
+        if (payload[0].uByte() != MODE_01_RESPONSE || payload[1].uByte() != PID_RPM) return null
+
+        val a = payload[2].uByte()
+        val b = payload[3].uByte()
+        val rpm = ((a * 256) + b) / 4
+        return rpm.takeIf { it in 0..9500 }
+    }
+
+    /**
+     * PID 010D: Скорость автомобиля (км/ч) = A
+     */
+    fun parseSpeedKmh(rawResponse: String): Int? {
+        val payload = IsoTpAssembler.assemble(rawResponse, expectedCanId = "7E8")
+            ?: IsoTpAssembler.assemble(rawResponse)
+            ?: return null
+
+        if (payload.size < 3) return null
+        if (payload[0].uByte() != MODE_01_RESPONSE || payload[1].uByte() != PID_SPEED) return null
+
+        return payload[2].uByte().takeIf { it in 0..255 }
+    }
+
+    /**
+     * PID 0105: Температура охлаждающей жидкости (°C) = A - 40
+     */
+    fun parseCoolantTempC(rawResponse: String): Int? {
+        val payload = IsoTpAssembler.assemble(rawResponse, expectedCanId = "7E8")
+            ?: IsoTpAssembler.assemble(rawResponse)
+            ?: return null
+
+        if (payload.size < 3) return null
+        if (payload[0].uByte() != MODE_01_RESPONSE || payload[1].uByte() != PID_COOLANT) return null
+
+        val temp = payload[2].uByte() - 40
+        return temp.takeIf { it in -40..215 }
+    }
+
+    private fun Byte.uByte(): Int = this.toInt() and 0xFF
+}
+3. domain/parser/HyundaiTcuParser.kt
+Извлекает температуру ATF и текущую передачу из многокадрового ответа блока АКПП (7E9, если запрос шёл в 7E1) по конфигу TcuConfig. Также включает GearEstimator с расчётными передаточными отношениями 6-ступенчатой АКПП A6MF1 для Santa Fe III 2.4 4WD — используется как fallback, пока не откалиброваны точные байты блока 7E1.
+package com.northdevstudio.santafeobd.domain.parser
+
+import com.northdevstudio.santafeobd.domain.model.GearState
+import com.northdevstudio.santafeobd.domain.model.TcuConfig
+import kotlin.math.abs
+
+data class TcuTelemetry(
+    val atfTempC: Int?,
+    val gear: GearState
+)
+
+object HyundaiTcuParser {
+
+    private const val NEGATIVE_RESPONSE = 0x7F
+    private const val MODE_21_RESPONSE = 0x61
+    private const val MODE_22_RESPONSE = 0x62
+
+    /**
+     * Парсит ответ блока АКПП (обычно заголовок ответа 7E9 на запрос 7E1).
+     */
+    fun parse(rawResponse: String, config: TcuConfig): TcuTelemetry? {
+        val expectedRespId = deriveResponseCanId(config.header)
+        val payload = IsoTpAssembler.assemble(rawResponse, expectedCanId = expectedRespId)
+            ?: IsoTpAssembler.assemble(rawResponse)
+            ?: return null
+
+        if (payload.size < 3) return null
+
+        val serviceId = payload[0].toInt() and 0xFF
+        if (serviceId == NEGATIVE_RESPONSE) return null
+        if (serviceId != MODE_21_RESPONSE && serviceId != MODE_22_RESPONSE) return null
+
+        val atfTemp = if (config.atfByteIndex in payload.indices) {
+            val rawAtf = payload[config.atfByteIndex].toInt() and 0xFF
+            (rawAtf + config.atfOffset).takeIf { it in -40..180 }
+        } else {
+            null
+        }
+
+        val gear = if (config.gearByteIndex in payload.indices) {
+            decodeHyundaiGear(payload[config.gearByteIndex].toInt() and 0xFF)
+        } else {
+            GearState.Unknown
+        }
+
+        return TcuTelemetry(atfTempC = atfTemp, gear = gear)
+    }
+
+    /**
+     * Для стандартной CAN-адресации Hyundai/Kia: запрос 7E0 -> ответ 7E8, запрос 7E1 -> ответ 7E9.
+     */
+    private fun deriveResponseCanId(requestHeader: String): String? {
+        val req = requestHeader.trim().toIntOrNull(16) ?: return null
+        return if (req in 0x7E0..0x7E7) {
+            "%03X".format(req + 8)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Базовый маппинг байта текущей передачи для 6АКПП Hyundai (A6MF1/A6LF2).
+     * После снятия реального лога в машине через терминал легко уточнить под конкретную прошивку.
+     */
+    private fun decodeHyundaiGear(rawByte: Int): GearState {
+        return when (rawByte) {
+            0x00 -> GearState.P
+            0x01 -> GearState.D1
+            0x02 -> GearState.D2
+            0x03 -> GearState.D3
+            0x04 -> GearState.D4
+            0x05 -> GearState.D5
+            0x06 -> GearState.D6
+            0x07, 0x0E -> GearState.R
+            0x08, 0x0F -> GearState.N
+            else -> when (rawByte and 0x0F) {
+                1 -> GearState.D1
+                2 -> GearState.D2
+                3 -> GearState.D3
+                4 -> GearState.D4
+                5 -> GearState.D5
+                6 -> GearState.D6
+                7 -> GearState.R
+                8 -> GearState.N
+                0 -> GearState.P
+                else -> GearState.Unknown
+            }
+        }
+    }
+}
+
+/**
+ * Fallback-расчёт текущей передачи по отношению RPM / Speed для Santa Fe III 2.4 4WD (6АКПП A6MF1).
+ * Главная пара ~3.648, штатные колёса 235/65 R17 / 235/60 R18 (окружность ~2.31 м).
+ */
+object GearEstimator {
+
+    // Номинальные значения RPM на 1 км/ч для передач 1..6 (с небольшим запасом на проскальзывание ГТ)
+    private val gearRatiosRpmPerKmh = listOf(
+        GearState.D1 to 112.0,
+        GearState.D2 to 70.0,
+        GearState.D3 to 48.0,
+        GearState.D4 to 36.8,
+        GearState.D5 to 26.5,
+        GearState.D6 to 20.5
+    )
+
+    fun estimate(rpm: Int?, speedKmh: Int?): GearState {
+        if (rpm == null || speedKmh == null) return GearState.Unknown
+        if (speedKmh < 6 || rpm < 600) return GearState.Unknown
+
+        val currentRatio = rpm.toDouble() / speedKmh.toDouble()
+        val best = gearRatiosRpmPerKmh.minByOrNull { (_, target) ->
+            abs(currentRatio - target) / target
+        } ?: return GearState.Unknown
+
+        val relativeError = abs(currentRatio - best.second) / best.second
+        // Допуск 22% перекрывает незаблокированный гидротрансформатор при разгоне
+        return if (relativeError <= 0.22) best.first else GearState.Unknown
+    }
+}
+4. data/obd/PollingController.kt
+Управляет жизненным циклом подключения, автопереподключением после сна Teyes CC3, переключением между UsbCh340Transport и MockObdTransport, паузой при открытии терминала и двухконтурным опросом (быстрый: RPM, Speed, Gear; медленный раз в 2.5 сек: Coolant, ATF при сбоях 7E1).
+package com.northdevstudio.santafeobd.data.obd
+
+import android.os.SystemClock
+import com.northdevstudio.santafeobd.data.transport.ObdTransport
+import com.northdevstudio.santafeobd.domain.model.ConnectionState
+import com.northdevstudio.santafeobd.domain.model.GearState
+import com.northdevstudio.santafeobd.domain.model.TcuConfig
+import com.northdevstudio.santafeobd.domain.model.TelemetryState
+import com.northdevstudio.santafeobd.domain.parser.GearEstimator
+import com.northdevstudio.santafeobd.domain.parser.HyundaiTcuParser
+import com.northdevstudio.santafeobd.domain.parser.StandardPidParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+data class PollingRuntimeConfig(
+    val useMockMode: Boolean = true,
+    val baudRate: Int = 38400,
+    val tcuConfig: TcuConfig = TcuConfig()
+)
+
+class PollingController(
+    private val transportProvider: () -> ObdTransport,
+    private val elmClient: Elm327Client,
+    private val configFlow: StateFlow<PollingRuntimeConfig>
+) {
+    companion object {
+        private const val ENGINE_HEADER = "7E0"
+        private const val SLOW_POLL_INTERVAL_MS = 2_500L
+        private const val TCU_BACKOFF_INTERVAL_MS = 4_000L
+        private const val RECONNECT_DELAY_MS = 2_500L
+        private const val CYCLE_IDLE_DELAY_MS = 20L
+        private const val MAX_CONSECUTIVE_ENGINE_ERRORS = 3
+        private const val HZ_WINDOW_SIZE = 10
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _telemetry = MutableStateFlow(TelemetryState())
+    val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
+
+    private val isPaused = MutableStateFlow(false)
+    private val reconnectTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private var supervisorJob: Job? = null
+
+    fun start() {
+        if (supervisorJob?.isActive == true) return
+
+        supervisorJob = scope.launch {
+            // При смене режима (USB / Mock) или скорости порта перезапускаем сессию подключения
+            configFlow
+                .map { it.useMockMode to it.baudRate }
+                .distinctUntilChanged()
+                .collectLatest { (useMock, baudRate) ->
+                    _telemetry.update {
+                        it.copy(
+                            isMockMode = useMock,
+                            pollingHz = 0f,
+                            lastError = null
+                        )
+                    }
+                    runConnectionLoop(baudRate)
+                }
+        }
+    }
+
+    fun stop() {
+        supervisorJob?.cancel()
+        supervisorJob = null
+        scope.launch {
+            runCatching { transportProvider().disconnect() }
+            elmClient.resetHeaderCache()
+            _telemetry.update {
+                it.copy(
+                    connectionState = ConnectionState.Disconnected,
+                    pollingHz = 0f
+                )
+            }
+        }
+    }
+
+    /**
+     * Приостанавливает фоновый опрос без разрыва USB-соединения (для экрана OBD-терминала).
+     */
+    fun pausePolling() {
+        isPaused.value = true
+    }
+
+    fun resumePolling() {
+        elmClient.resetHeaderCache()
+        isPaused.value = false
+    }
+
+    /**
+     * Мгновенно прерывает паузу ожидания переподключения (например, при USB_DEVICE_ATTACHED).
+     */
+    fun reconnectNow() {
+        reconnectTrigger.tryEmit(Unit)
+    }
+
+    private suspend fun runConnectionLoop(baudRate: Int) {
+        val transport = transportProvider()
+
+        while (scope.isActive) {
+            try {
+                _telemetry.update {
+                    it.copy(
+                        connectionState = ConnectionState.Connecting,
+                        pollingHz = 0f,
+                        lastError = null
+                    )
+                }
+
+                val connectResult = transport.connect(baudRate)
+                if (connectResult.isFailure) {
+                    handleDisconnect(
+                        transport,
+                        connectResult.exceptionOrNull()?.message ?: "Не удалось подключиться к адаптеру"
+                    )
+                    waitBeforeReconnect()
+                    continue
+                }
+
+                _telemetry.update { it.copy(connectionState = ConnectionState.Initializing) }
+
+                val initResult = elmClient.initialize()
+                if (initResult.isFailure) {
+                    handleDisconnect(
+                        transport,
+                        initResult.exceptionOrNull()?.message ?: "ELM327 не ответил на инициализацию"
+                    )
+                    waitBeforeReconnect()
+                    continue
+                }
+
+                _telemetry.update {
+                    it.copy(
+                        connectionState = ConnectionState.Connected,
+                        lastError = null
+                    )
+                }
+
+                runPollingSession(transport)
+
+                // Вышли из сессии (обрыв USB или серия ошибок) -> переподключение
+                handleDisconnect(transport, "Связь с адаптером прервана")
+                waitBeforeReconnect()
+            } catch (e: CancellationException) {
+                runCatching { transport.disconnect() }
+                elmClient.resetHeaderCache()
+                throw e
+            } catch (e: Exception) {
+                handleDisconnect(transport, e.message ?: "Неизвестная ошибка обмена")
+                waitBeforeReconnect()
+            }
+        }
+    }
+
+    private suspend fun runPollingSession(transport: ObdTransport) {
+        var consecutiveEngineErrors = 0
+        var consecutiveTcuErrors = 0
+        var lastSlowPollAt = 0L
+        var lastTcuAttemptAt = 0L
+        val cycleTimestamps = ArrayDeque<Long>(HZ_WINDOW_SIZE + 1)
+
+        while (scope.isActive && transport.isConnected.value) {
+            // Если пользователь открыл экран терминала — ждём возобновления, не закрывая порт
+            if (isPaused.value) {
+                _telemetry.update { it.copy(pollingHz = 0f) }
+                cycleTimestamps.clear()
+                isPaused.first { !it }
+                if (!transport.isConnected.value) break
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            val tcuConfig = configFlow.value.tcuConfig
+            var engineSucceededThisCycle = false
+
+            // --- 1. Двигатель (7E0): быстрый контур RPM + Speed ---
+            val rpmResult = elmClient.queryPid("010C", header = ENGINE_HEADER)
+            val rpm = rpmResult.getOrNull()?.let { StandardPidParser.parseRpm(it) }
+            if (rpm != null) engineSucceededThisCycle = true
+
+            val speedResult = elmClient.queryPid("010D", header = ENGINE_HEADER)
+            val speed = speedResult.getOrNull()?.let { StandardPidParser.parseSpeedKmh(it) }
+            if (speed != null) engineSucceededThisCycle = true
+
+            // --- 2. Двигатель (7E0): медленный контур ОЖ (без лишнего переключения ATSH) ---
+            var coolant: Int? = null
+            val shouldPollSlow = (now - lastSlowPollAt >= SLOW_POLL_INTERVAL_MS) ||
+                (_telemetry.value.coolantTempC == null)
+
+            if (shouldPollSlow) {
+                val coolantResult = elmClient.queryPid("0105", header = ENGINE_HEADER)
+                coolant = coolantResult.getOrNull()?.let { StandardPidParser.parseCoolantTempC(it) }
+                if (coolant != null) {
+                    engineSucceededThisCycle = true
+                    lastSlowPollAt = now
+                }
+            }
+
+            if (engineSucceededThisCycle) {
+                consecutiveEngineErrors = 0
+            } else {
+                consecutiveEngineErrors++
+                if (consecutiveEngineErrors >= MAX_CONSECUTIVE_ENGINE_ERRORS) {
+                    _telemetry.update {
+                        it.copy(lastError = "Нет ответа от ЭБУ двигателя (7E0)")
+                    }
+                    break
+                }
+            }
+
+            // --- 3. АКПП (7E1): температура ATF и передача (изолирован от обрыва сессии) ---
+            var parsedAtf: Int? = null
+            var parsedGear: GearState = GearState.Unknown
+
+            val tcuInBackoff = consecutiveTcuErrors >= 3 &&
+                (now - lastTcuAttemptAt < TCU_BACKOFF_INTERVAL_MS)
+
+            if (!tcuInBackoff && tcuConfig.pid.isNotBlank()) {
+                lastTcuAttemptAt = now
+                val tcuResult = elmClient.queryPid(
+                    command = tcuConfig.pid,
+                    header = tcuConfig.header,
+                    timeoutMs = 1200L
+                )
+                val tcuData = tcuResult.getOrNull()?.let { HyundaiTcuParser.parse(it, tcuConfig) }
+                if (tcuData != null) {
+                    consecutiveTcuErrors = 0
+                    parsedAtf = tcuData.atfTempC
+                    parsedGear = tcuData.gear
+                } else {
+                    consecutiveTcuErrors++
+                }
+            }
+
+            // Fallback-расчёт передачи, если 7E1 не ответил или ещё не откалиброван
+            val effectiveRpm = rpm ?: _telemetry.value.rpm
+            val effectiveSpeed = speed ?: _telemetry.value.speedKmh
+            val resolvedGear = when {
+                parsedGear != GearState.Unknown -> parsedGear
+                tcuConfig.useGearFallback -> GearEstimator.estimate(effectiveRpm, effectiveSpeed)
+                else -> _telemetry.value.gear
+            }
+
+            // --- 4. Расчёт фактической частоты опроса (Hz) ---
+            val finishTime = SystemClock.elapsedRealtime()
+            cycleTimestamps.addLast(finishTime)
+            while (cycleTimestamps.size > HZ_WINDOW_SIZE) {
+                cycleTimestamps.removeFirst()
+            }
+            val hz = if (cycleTimestamps.size >= 2) {
+                val elapsedMs = (cycleTimestamps.last() - cycleTimestamps.first()).coerceAtLeast(1L)
+                ((cycleTimestamps.size - 1) * 1000f) / elapsedMs.toFloat()
+            } else {
+                0f
+            }
+
+            _telemetry.update { prev ->
+                prev.copy(
+                    connectionState = ConnectionState.Connected,
+                    rpm = rpm ?: prev.rpm,
+                    speedKmh = speed ?: prev.speedKmh,
+                    coolantTempC = coolant ?: prev.coolantTempC,
+                    atfTempC = parsedAtf ?: prev.atfTempC,
+                    gear = resolvedGear,
+                    pollingHz = hz,
+                    lastError = null
+                )
+            }
+
+            delay(CYCLE_IDLE_DELAY_MS)
+        }
+    }
+
+    private suspend fun handleDisconnect(transport: ObdTransport, reason: String) {
+        runCatching { transport.disconnect() }
+        elmClient.resetHeaderCache()
+        _telemetry.update {
+            it.copy(
+                connectionState = ConnectionState.Reconnecting,
+                pollingHz = 0f,
+                lastError = reason
+            )
+        }
+    }
+
+    private suspend fun waitBeforeReconnect() {
+        withTimeoutOrNull(RECONNECT_DELAY_MS) {
+            reconnectTrigger.first()
+        }
+    }
+}
+Как это связывается в AppContainer
+PollingController подписывается на configFlow (комбинированный StateFlow из SettingsRepository) и сам перезапускает соединение при переключении USB CH340 ↔ Эмулятор или смене скорости 38400 ↔ 115200.
+
+Изменение смещений байтов atfByteIndex / gearByteIndex или PID в TcuConfig подхватывается на лету в следующем цикле опроса без разрыва USB-соединения — удобно при поиске нужных байтов АКПП прямо на стоянке.
+
+При входе на TerminalScreen вызывается pollingController.pausePolling(), при выходе (DisposableEffect.onDispose) — pollingController.resumePolling().

@@ -1,0 +1,830 @@
+/* ==========================================================================
+   BATTERY SCREEN SCOPED DESIGN TOKENS & OEM 3D METALLIC STYLES
+   Strictly scoped under .bat-screen so global app CSS is never affected.
+   ========================================================================== */
+
+.bat-screen {
+  --bat-card-bg: linear-gradient(
+    165deg,
+    rgba(28, 36, 50, 0.94) 0%,
+    rgba(16, 21, 31, 0.97) 58%,
+    rgba(11, 15, 23, 0.99) 100%
+  );
+  --bat-card-border: rgba(148, 163, 184, 0.22);
+  --bat-card-border-hi: rgba(226, 232, 240, 0.26);
+  --bat-card-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65);
+  --bat-recess-bg: linear-gradient(
+    180deg,
+    rgba(7, 10, 16, 0.88) 0%,
+    rgba(14, 19, 28, 0.72) 100%
+  );
+  --bat-recess-border: rgba(148, 163, 184, 0.16);
+  --bat-recess-shadow:
+    inset 0 3px 12px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  --bat-divider: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.04) 0%,
+    rgba(148, 163, 184, 0.24) 20%,
+    rgba(148, 163, 184, 0.24) 80%,
+    rgba(148, 163, 184, 0.04) 100%
+  );
+
+  --bat-text-primary: #f1f5f9;
+  --bat-text-secondary: #94a3b8;
+  --bat-text-muted: #64748b;
+
+  --bat-emerald: #34d399;
+  --bat-emerald-soft: rgba(52, 211, 153, 0.16);
+  --bat-emerald-border: rgba(52, 211, 153, 0.42);
+  --bat-cyan: var(--accent, #38bdf8);
+  --bat-cyan-soft: color-mix(in srgb, var(--accent, #38bdf8) 16%, transparent);
+  --bat-cyan-border: color-mix(in srgb, var(--accent, #38bdf8) 42%, transparent);
+  --bat-amber: #f59e0b;
+  --bat-amber-soft: rgba(245, 158, 11, 0.16);
+  --bat-amber-border: rgba(245, 158, 11, 0.45);
+  --bat-ruby: #f43f5e;
+  --bat-ruby-soft: rgba(244, 63, 94, 0.16);
+  --bat-ruby-border: rgba(244, 63, 94, 0.48);
+
+  /* CNC Brushed Titanium Bezel & Dial Tokens */
+  --bat-bezel-hi: #a8b7cc;
+  --bat-bezel-mid: #404d60;
+  --bat-bezel-dark: #161d28;
+  --bat-bezel-deep: #06080d;
+  --bat-dial-face-1: #18212f;
+  --bat-dial-face-2: #080c12;
+  --bat-dial-core-1: #131a25;
+  --bat-dial-core-2: #06090e;
+  --bat-dial-groove: rgba(255, 255, 255, 0.036);
+  --bat-dial-ao: rgba(0, 0, 0, 0.88);
+  --bat-dial-sheen-bot: rgba(0, 0, 0, 0.12);
+  --bat-outer-groove: rgba(0, 0, 0, 0.45);
+  --bat-tick-shadow: rgba(0, 0, 0, 0.52);
+  --bat-needle-shadow: rgba(0, 0, 0, 0.72);
+  --bat-core-well-stroke: rgba(0, 0, 0, 0.65);
+  --bat-needle-core: #ffffff;
+  --bat-needle-tip: #ffffff;
+  --bat-tick-major: #cbd5e1;
+  --bat-tick-minor: rgba(148, 163, 184, 0.34);
+  --bat-tick-lit: #ffffff;
+  --bat-dial-num: #9fb0c7;
+  --bat-dial-num-lit: #ffffff;
+  --bat-needle-base-1: #64748b;
+  --bat-needle-base-2: #0f172a;
+  --bat-glass-hi: rgba(255, 255, 255, 0.14);
+  --bat-glass-rim: rgba(186, 210, 240, 0.16);
+  --bat-gauge-shadow: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.55));
+  --bat-hero-neutral-shadow: 0 2px 14px rgba(0, 0, 0, 0.32);
+
+  --bat-track-bg: linear-gradient(180deg, #06090e 0%, #111824 100%);
+  --bat-track-border: rgba(148, 163, 184, 0.24);
+  --bat-track-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  --bat-ref-notch: rgba(203, 213, 225, 0.75);
+
+  container-type: inline-size;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--bat-text-primary);
+}
+
+[data-theme='light'] .bat-screen {
+  --bat-card-bg: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(242, 246, 252, 0.97) 58%,
+    rgba(232, 239, 248, 0.98) 100%
+  );
+  --bat-card-border: rgba(100, 116, 139, 0.26);
+  --bat-card-border-hi: rgba(255, 255, 255, 0.9);
+  --bat-card-shadow:
+    0 14px 30px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(148, 163, 184, 0.28);
+  --bat-recess-bg: linear-gradient(
+    180deg,
+    rgba(219, 228, 239, 0.74) 0%,
+    rgba(238, 243, 249, 0.88) 100%
+  );
+  --bat-recess-border: rgba(100, 116, 139, 0.24);
+  --bat-recess-shadow:
+    inset 0 2px 8px rgba(15, 23, 42, 0.12),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+  --bat-divider: linear-gradient(
+    90deg,
+    rgba(100, 116, 139, 0.04) 0%,
+    rgba(100, 116, 139, 0.25) 20%,
+    rgba(100, 116, 139, 0.25) 80%,
+    rgba(100, 116, 139, 0.04) 100%
+  );
+
+  --bat-text-primary: #0f172a;
+  --bat-text-secondary: #475569;
+  --bat-text-muted: #64748b;
+
+  --bat-emerald: #047857;
+  --bat-emerald-soft: rgba(4, 120, 87, 0.12);
+  --bat-emerald-border: rgba(4, 120, 87, 0.38);
+  --bat-cyan: var(--accent, #0369a1);
+  --bat-cyan-soft: color-mix(in srgb, var(--accent, #0369a1) 12%, transparent);
+  --bat-cyan-border: color-mix(in srgb, var(--accent, #0369a1) 38%, transparent);
+  --bat-amber: #b45309;
+  --bat-amber-soft: rgba(180, 83, 9, 0.12);
+  --bat-amber-border: rgba(180, 83, 9, 0.42);
+  --bat-ruby: #be123c;
+  --bat-ruby-soft: rgba(190, 18, 60, 0.12);
+  --bat-ruby-border: rgba(190, 18, 60, 0.42);
+
+  --bat-bezel-hi: #ffffff;
+  --bat-bezel-mid: #cbd5e1;
+  --bat-bezel-dark: #64748b;
+  --bat-bezel-deep: #334155;
+  --bat-dial-face-1: #fbfdff;
+  --bat-dial-face-2: #dce5f0;
+  --bat-dial-core-1: #ffffff;
+  --bat-dial-core-2: #e7eef7;
+  --bat-dial-groove: rgba(15, 23, 42, 0.042);
+  --bat-dial-ao: rgba(15, 23, 42, 0.24);
+  --bat-dial-sheen-bot: rgba(15, 23, 42, 0.05);
+  --bat-outer-groove: rgba(15, 23, 42, 0.14);
+  --bat-tick-shadow: rgba(15, 23, 42, 0.15);
+  --bat-needle-shadow: rgba(15, 23, 42, 0.22);
+  --bat-core-well-stroke: rgba(15, 23, 42, 0.22);
+  --bat-needle-core: #0f172a;
+  --bat-needle-tip: #0f172a;
+  --bat-tick-major: #1e293b;
+  --bat-tick-minor: rgba(51, 65, 85, 0.42);
+  --bat-tick-lit: #0f172a;
+  --bat-dial-num: #334155;
+  --bat-dial-num-lit: #0f172a;
+  --bat-needle-base-1: #94a3b8;
+  --bat-needle-base-2: #334155;
+  --bat-glass-hi: rgba(255, 255, 255, 0.56);
+  --bat-glass-rim: rgba(255, 255, 255, 0.78);
+  --bat-gauge-shadow: drop-shadow(0 10px 18px rgba(15, 23, 42, 0.16));
+  --bat-hero-neutral-shadow: none;
+
+  --bat-track-bg: linear-gradient(180deg, #cbd5e1 0%, #e2e8f0 100%);
+  --bat-track-border: rgba(100, 116, 139, 0.38);
+  --bat-track-shadow:
+    inset 0 2px 5px rgba(15, 23, 42, 0.16),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+  --bat-ref-notch: rgba(51, 65, 85, 0.78);
+}
+
+[data-contrast='high'] .bat-screen {
+  --bat-card-border: rgba(203, 213, 225, 0.48);
+  --bat-card-border-hi: rgba(241, 245, 249, 0.56);
+  --bat-recess-border: rgba(203, 213, 225, 0.36);
+  --bat-divider: linear-gradient(
+    90deg,
+    rgba(203, 213, 225, 0.14) 0%,
+    rgba(203, 213, 225, 0.46) 20%,
+    rgba(203, 213, 225, 0.46) 80%,
+    rgba(203, 213, 225, 0.14) 100%
+  );
+  --bat-text-secondary: #cbd5e1;
+  --bat-text-muted: #94a3b8;
+  --bat-tick-minor: rgba(203, 213, 225, 0.58);
+  --bat-track-border: rgba(203, 213, 225, 0.48);
+}
+
+[data-theme='light'][data-contrast='high'] .bat-screen {
+  --bat-card-border: rgba(30, 41, 59, 0.52);
+  --bat-card-border-hi: rgba(30, 41, 59, 0.42);
+  --bat-recess-border: rgba(30, 41, 59, 0.42);
+  --bat-divider: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.12) 0%,
+    rgba(30, 41, 59, 0.42) 20%,
+    rgba(30, 41, 59, 0.42) 80%,
+    rgba(30, 41, 59, 0.12) 100%
+  );
+  --bat-text-secondary: #1e293b;
+  --bat-text-muted: #334155;
+  --bat-tick-minor: rgba(30, 41, 59, 0.62);
+  --bat-track-border: rgba(30, 41, 59, 0.54);
+}
+
+.bat-tabular {
+  font-family: var(--font-telemetry, var(--font-sans));
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* ==========================================================================
+   SYMMETRIC 2×2 GRID LAYOUT
+   ========================================================================== */
+.bat-top-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  flex: 1.5;
+  min-height: 0;
+}
+
+.bat-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ==========================================================================
+   3D CHAMFERED OEM METALLIC CARDS
+   ========================================================================== */
+.bat-oem-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bat-card-bg);
+  border: 1px solid var(--bat-card-border);
+  border-top-color: var(--bat-card-border-hi);
+  border-radius: 18px;
+  padding: 14px 16px;
+  box-shadow: var(--bat-card-shadow);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(12px) scale(0.992);
+  animation: batCardReveal 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.bat-oem-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+  background: radial-gradient(
+    circle at 22% 0%,
+    rgba(255, 255, 255, 0.045),
+    transparent 55%
+  );
+  pointer-events: none;
+}
+
+.bat-top-grid .bat-oem-card:nth-child(1) {
+  animation-delay: 0.04s;
+}
+.bat-top-grid .bat-oem-card:nth-child(2) {
+  animation-delay: 0.11s;
+}
+.bat-bottom-grid .bat-oem-card:nth-child(1) {
+  animation-delay: 0.18s;
+}
+.bat-bottom-grid .bat-oem-card:nth-child(2) {
+  animation-delay: 0.24s;
+}
+
+@keyframes batCardReveal {
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Card Header */
+.bat-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.bat-card-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--bat-divider);
+}
+
+.bat-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.bat-card-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--bat-text-secondary);
+  flex-shrink: 0;
+}
+
+.bat-card-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--bat-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Dynamic Status Pill Badge */
+.bat-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--bat-emerald-border);
+  background: var(--bat-emerald-soft);
+  color: var(--bat-emerald);
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.16);
+  transition: all 0.25s ease;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.bat-status-pill--warn {
+  border-color: var(--bat-amber-border);
+  background: var(--bat-amber-soft);
+  color: var(--bat-amber);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.18);
+}
+
+.bat-status-pill--crit {
+  border-color: var(--bat-ruby-border);
+  background: var(--bat-ruby-soft);
+  color: var(--bat-ruby);
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.24);
+  animation: batCritPulse 1.4s ease-in-out infinite;
+}
+
+.bat-status-pill--nodata {
+  border-color: var(--bat-card-border);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--bat-text-secondary);
+  box-shadow: none;
+}
+
+@keyframes batCritPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.bat-status-pill svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   TOP CARDS BODY: 3D VOLTMETER + LIVE 60S GRAPH
+   ========================================================================== */
+.bat-voltmeter-split {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.02fr) minmax(160px, 0.98fr);
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.bat-gauge-stage {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.bat-gauge-svg {
+  width: 100%;
+  height: 100%;
+  max-width: 266px;
+  max-height: 266px;
+  aspect-ratio: 1 / 1;
+  display: block;
+  filter: var(--bat-gauge-shadow);
+  user-select: none;
+}
+
+.bat-gauge-svg--no-glow {
+  filter: none;
+}
+
+/* Recessed Live Graph Panel */
+.bat-recessed-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  min-height: 184px;
+  background: var(--bat-recess-bg);
+  border: 1px solid var(--bat-recess-border);
+  border-radius: 14px;
+  padding: 10px 10px 8px;
+  box-shadow: var(--bat-recess-shadow);
+}
+
+.bat-graph-canvas-wrap {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 136px;
+}
+
+.bat-graph-canvas-wrap canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bat-recessed-caption {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--bat-text-secondary);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   BOTTOM CARDS: DELTA & STARTER CRANK MINIMUM
+   ========================================================================== */
+.bat-metric-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.bat-hero-readout {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1;
+}
+
+.bat-hero-number {
+  font-family: var(--font-telemetry, var(--font-sans));
+  font-size: clamp(2rem, 3.1vw, 2.7rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.bat-hero-number--cyan {
+  color: var(--bat-cyan);
+  text-shadow: 0 0 22px color-mix(in srgb, var(--bat-cyan) 34%, transparent);
+}
+
+[data-theme='light'] .bat-hero-number--cyan {
+  text-shadow: none;
+}
+
+.bat-hero-number--neutral {
+  color: var(--bat-text-primary);
+  text-shadow: var(--bat-hero-neutral-shadow);
+}
+
+.bat-hero-number--amber {
+  color: var(--bat-amber);
+  text-shadow: 0 0 18px rgba(245, 158, 11, 0.28);
+}
+
+.bat-hero-number--ruby {
+  color: var(--bat-ruby);
+  text-shadow: 0 0 18px rgba(244, 63, 94, 0.3);
+}
+
+[data-theme='light'] .bat-hero-number--amber,
+[data-theme='light'] .bat-hero-number--ruby {
+  text-shadow: none;
+}
+
+.bat-hero-unit {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--bat-text-secondary);
+}
+
+/* Recessed Linear Optical Track */
+.bat-scale-block {
+  width: 100%;
+  padding: 0 4px;
+}
+
+.bat-scale-pin-row {
+  position: relative;
+  height: 19px;
+  margin-bottom: 4px;
+}
+
+.bat-pin-tag {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 0.73rem;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: left 0.14s ease-out;
+}
+
+.bat-pin-tag--cyan {
+  color: var(--bat-cyan);
+}
+.bat-pin-tag--emerald {
+  color: var(--bat-emerald);
+}
+.bat-pin-tag--amber {
+  color: var(--bat-amber);
+}
+.bat-pin-tag--ruby {
+  color: var(--bat-ruby);
+}
+.bat-pin-tag--ref {
+  color: var(--bat-text-secondary);
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.bat-optical-track {
+  position: relative;
+  width: 100%;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--bat-track-bg);
+  border: 1px solid var(--bat-track-border);
+  box-shadow: var(--bat-track-shadow);
+  overflow: visible;
+}
+
+.bat-track-ticks {
+  position: absolute;
+  inset: 2px 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.bat-track-ticks span {
+  width: 1px;
+  height: 6px;
+  background: rgba(148, 163, 184, 0.28);
+}
+
+[data-theme='light'] .bat-track-ticks span {
+  background: rgba(51, 65, 85, 0.34);
+}
+
+.bat-track-ticks span.bat-mid {
+  height: 11px;
+  background: rgba(203, 213, 225, 0.55);
+}
+
+[data-theme='light'] .bat-track-ticks span.bat-mid {
+  background: rgba(30, 41, 59, 0.62);
+}
+
+.bat-track-zone {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    rgba(52, 211, 153, 0.22),
+    rgba(52, 211, 153, 0.55),
+    rgba(52, 211, 153, 0.22)
+  );
+  border-left: 1px solid rgba(52, 211, 153, 0.7);
+  border-right: 1px solid rgba(52, 211, 153, 0.7);
+  pointer-events: none;
+}
+
+.bat-track-fill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--bat-cyan) 22%, transparent),
+    color-mix(in srgb, var(--bat-cyan) 85%, transparent)
+  );
+  box-shadow: 0 0 10px color-mix(in srgb, var(--bat-cyan) 45%, transparent);
+  pointer-events: none;
+  transition: left 0.14s ease-out, width 0.14s ease-out;
+}
+
+.bat-track-ref-notch {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--bat-ref-notch);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.bat-track-pin {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 4px;
+  border-radius: 999px;
+  background: #ffffff;
+  transform: translateX(-50%);
+  box-shadow:
+    0 0 12px var(--bat-cyan),
+    0 0 4px #ffffff;
+  pointer-events: none;
+  transition: left 0.14s ease-out;
+}
+
+.bat-track-pin--emerald {
+  box-shadow:
+    0 0 12px var(--bat-emerald),
+    0 0 4px #ffffff;
+}
+
+.bat-track-pin--amber {
+  box-shadow:
+    0 0 12px var(--bat-amber),
+    0 0 4px #ffffff;
+}
+
+.bat-track-pin--ruby {
+  box-shadow:
+    0 0 12px var(--bat-ruby),
+    0 0 4px #ffffff;
+}
+
+[data-theme='light'] .bat-track-pin {
+  width: 6px;
+  background: #0f172a;
+  border: 1px solid #ffffff;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.38);
+}
+
+[data-theme='light'] .bat-track-pin--emerald {
+  background: var(--bat-emerald);
+  box-shadow: 0 1px 5px rgba(4, 120, 87, 0.42);
+}
+
+[data-theme='light'] .bat-track-pin--amber {
+  background: var(--bat-amber);
+  box-shadow: 0 1px 5px rgba(180, 83, 9, 0.42);
+}
+
+[data-theme='light'] .bat-track-pin--ruby {
+  background: var(--bat-ruby);
+  box-shadow: 0 1px 5px rgba(190, 18, 60, 0.42);
+}
+
+.bat-track-pin::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+}
+
+.bat-scale-labels {
+  position: relative;
+  height: 17px;
+  margin-top: 6px;
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: var(--bat-text-muted);
+}
+
+[data-theme='light'] .bat-scale-labels {
+  color: #475569;
+  font-weight: 600;
+}
+
+.bat-scale-labels span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.bat-scale-labels span.bat-left {
+  left: 0;
+  transform: none;
+}
+
+.bat-scale-labels span.bat-right {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.bat-card-footer-note {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--bat-text-secondary);
+  text-align: center;
+}
+
+/* ==========================================================================
+   CONTAINER-RESPONSIVE BREAKPOINTS (HEAD UNIT & MOBILE)
+   ========================================================================== */
+@container (max-width: 880px) {
+  .bat-screen {
+    height: auto;
+  }
+  .bat-top-grid {
+    grid-template-columns: 1fr;
+    flex: none;
+  }
+  .bat-bottom-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex: none;
+  }
+  .bat-gauge-svg {
+    max-width: 240px;
+    max-height: 240px;
+  }
+}
+
+@container (max-width: 560px) {
+  .bat-voltmeter-split {
+    grid-template-columns: 1fr;
+  }
+  .bat-recessed-panel {
+    min-height: 176px;
+  }
+  .bat-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   RPM GLOW OFF (settings.rpmGlow === false)
+   ========================================================================== */
+.bat-screen[data-glow='false'] .bat-status-pill,
+.bat-screen[data-glow='false'] .bat-status-pill--warn,
+.bat-screen[data-glow='false'] .bat-status-pill--crit,
+.bat-screen[data-glow='false'] .bat-track-fill {
+  box-shadow: none;
+}
+
+.bat-screen[data-glow='false'] .bat-hero-number--cyan,
+.bat-screen[data-glow='false'] .bat-hero-number--amber,
+.bat-screen[data-glow='false'] .bat-hero-number--ruby,
+.bat-screen[data-glow='false'] .bat-hero-number--neutral {
+  text-shadow: none;
+}
+
+.bat-screen[data-glow='false'] .bat-track-pin,
+.bat-screen[data-glow='false'] .bat-track-pin--emerald,
+.bat-screen[data-glow='false'] .bat-track-pin--amber,
+.bat-screen[data-glow='false'] .bat-track-pin--ruby {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme='light'] .bat-screen[data-glow='false'] .bat-track-pin,
+[data-theme='light'] .bat-screen[data-glow='false'] .bat-track-pin--emerald,
+[data-theme='light'] .bat-screen[data-glow='false'] .bat-track-pin--amber,
+[data-theme='light'] .bat-screen[data-glow='false'] .bat-track-pin--ruby {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+}
