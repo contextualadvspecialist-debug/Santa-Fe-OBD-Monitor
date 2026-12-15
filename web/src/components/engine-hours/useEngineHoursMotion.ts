@@ -59,6 +59,7 @@ export function useSpringNumber(
   const targetRef = useRef(target);
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number | null>(null);
+  const lastPublishRef = useRef(0);
   const [display, setDisplay] = useState<number>(startVal);
 
   targetRef.current = target;
@@ -84,7 +85,10 @@ export function useSpringNumber(
         config,
       );
       springRef.current = next;
-      setDisplay(next.value);
+      if (settled || ts - lastPublishRef.current >= 32) {
+        lastPublishRef.current = ts;
+        setDisplay(next.value);
+      }
 
       if (settled) {
         rafRef.current = null;
@@ -118,39 +122,72 @@ export interface TimelineMilestone {
 }
 
 /**
- * Builds dynamically recalculated dial & timeline milestones for 200 / 250 / 300 h limits.
- * Matches reference labels exactly at 250 h:
+ * Builds dynamically recalculated dial & timeline milestones for a custom limit in hours.
+ * Preserves exact 250 h reference labels:
  * 0 ч (Старт), 50, 100, 150 ч (Проверка), 200 ч (Внимание), 250 ч (Лимит замены).
  */
-export function buildLimitMilestones(limitHours: 200 | 250 | 300): TimelineMilestone[] {
-  const step = 50;
-  const count = Math.round(limitHours / step);
-  const result: TimelineMilestone[] = [];
+export function buildLimitMilestones(limitHours: number): TimelineMilestone[] {
+  type MilestoneRole = 'start' | 'regular' | 'check' | 'attention' | 'limit';
 
-  for (let i = 0; i <= count; i++) {
-    const hours = i * step;
+  const checkHours = limitHours - 100;
+  const attentionHours = limitHours - 50;
+  const specialHours = [checkHours, attentionHours, limitHours].filter(
+    (hours) => hours > 0 && hours < limitHours,
+  );
+  specialHours.push(limitHours);
+
+  const roleByHours = new Map<number, MilestoneRole>();
+  roleByHours.set(0, 'start');
+  if (checkHours > 0) roleByHours.set(checkHours, 'check');
+  if (attentionHours > 0) roleByHours.set(attentionHours, 'attention');
+  roleByHours.set(limitHours, 'limit');
+
+  const minGapFromSpecial = Math.max(20, limitHours * 0.07);
+  for (let hours = 50; hours < limitHours; hours += 50) {
+    if (roleByHours.has(hours)) continue;
+    const nearSpecial = specialHours.some(
+      (special) => Math.abs(special - hours) <= minGapFromSpecial,
+    );
+    if (!nearSpecial) roleByHours.set(hours, 'regular');
+  }
+
+  const sorted = Array.from(roleByHours.entries()).sort((a, b) => a[0] - b[0]);
+  const visibleBottomRatios = [0, 1];
+  const bottomLabelVisible = sorted.map(([hours]) => {
+    const role = roleByHours.get(hours);
+    if (role === 'start' || role === 'limit') return true;
+    if (role !== 'check' && role !== 'attention') return false;
+    const ratio = hours / limitHours;
+    // Below 0.19 the right-aligned 'Лимит замены' collides with the previous caption.
+    const fits = visibleBottomRatios.every(
+      (visibleRatio) => Math.abs(ratio - visibleRatio) >= 0.19,
+    );
+    if (fits) visibleBottomRatios.push(ratio);
+    return fits;
+  });
+
+  return sorted.map(([hours], index) => {
+    const role = roleByHours.get(hours) ?? 'regular';
     const ratio = hours / limitHours;
     let topLabel = String(hours);
     let bottomLabel: string | undefined;
 
-    if (hours === 0) {
+    if (role === 'start') {
       topLabel = '0 ч';
       bottomLabel = 'Старт';
-    } else if (hours === limitHours) {
+    } else if (role === 'limit') {
       topLabel = `${limitHours} ч`;
       bottomLabel = 'Лимит замены';
-    } else if (hours === limitHours - 50) {
+    } else if (role === 'check') {
       topLabel = `${hours} ч`;
-      bottomLabel = 'Внимание';
-    } else if (hours === limitHours - 100) {
+      if (bottomLabelVisible[index]) bottomLabel = 'Проверка';
+    } else if (role === 'attention') {
       topLabel = `${hours} ч`;
-      bottomLabel = 'Проверка';
+      if (bottomLabelVisible[index]) bottomLabel = 'Внимание';
     }
 
-    result.push({ hours, ratio, topLabel, bottomLabel });
-  }
-
-  return result;
+    return { hours, ratio, topLabel, bottomLabel };
+  });
 }
 
 /**

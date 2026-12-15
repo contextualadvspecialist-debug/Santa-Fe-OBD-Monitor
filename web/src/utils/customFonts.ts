@@ -4,8 +4,12 @@ import type {
 } from '../types/dashboard';
 import { TELEMETRY_FONT_OPTIONS } from './telemetry';
 
+// DS-Digital is a CSS-connected @font-face: deleting it from document.fonts
+// throws, and isolated custom fonts can never shadow it anyway.
 const BUILT_IN_FAMILIES = new Set(
-  TELEMETRY_FONT_OPTIONS.map((f) => f.primaryFamily.toLowerCase()),
+  TELEMETRY_FONT_OPTIONS.filter((f) => f.id !== 'ds-digital').map((f) =>
+    f.primaryFamily.toLowerCase(),
+  ),
 );
 
 export function formatUploadedFontName(fileName: string): string {

@@ -253,24 +253,6 @@ export function GearWellCard({
                 <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
               </linearGradient>
 
-              {/* Realistic optical digit bloom + subtle depth cast */}
-              <filter id={id('digit-glow')} x="-30%" y="-30%" width="160%" height="160%">
-                <feDropShadow
-                  dx="0"
-                  dy="2"
-                  stdDeviation={isDark ? '2.5' : '1.4'}
-                  floodColor="#000000"
-                  floodOpacity={isDark ? '0.68' : '0.16'}
-                />
-                <feDropShadow
-                  dx="0"
-                  dy="0"
-                  stdDeviation={isDark ? '5.5' : '1.6'}
-                  floodColor={accentColor}
-                  floodOpacity={isDark ? '0.66' : '0.2'}
-                />
-              </filter>
-
               <clipPath id={id('dial-clip')}>
                 <circle cx={CX} cy={CY} r="96.5" />
               </clipPath>
@@ -371,7 +353,7 @@ export function GearWellCard({
             <circle cx={CX} cy={CY} r="105" fill={`url(#${id('dial-bg')})`} />
 
             {/* Concentric precision lathe micro-grooves + diagonal brushed sheen + top optical wash */}
-            <g clipPath={`url(#${id('dial-clip')})`} aria-hidden="true">
+            <g aria-hidden="true">
               {[68, 72.5, 77, 81.5, 86, 90.5, 95].map((r, idx) => (
                 <circle
                   key={r}
@@ -385,11 +367,10 @@ export function GearWellCard({
                 />
               ))}
 
-              <rect
-                x={CX - 98}
-                y={CY - 98}
-                width="196"
-                height="196"
+              <circle
+                cx={CX}
+                cy={CY}
+                r="96.5"
                 fill={`url(#${id('dial-sheen')})`}
                 transform={`rotate(-28 ${CX} ${CY})`}
               />
@@ -611,7 +592,6 @@ export function GearWellCard({
                 fontSize="92"
                 fontWeight="700"
                 fill={digitColor}
-                filter={glowEnabled ? `url(#${id('digit-glow')})` : undefined}
               >
                 {gearDisplay}
               </text>

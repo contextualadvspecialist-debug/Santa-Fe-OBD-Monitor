@@ -102,6 +102,7 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 600,
       nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
     });
     expect(summarizeEngineHours(state).totalSeconds).toBe(600);
 
@@ -118,6 +119,7 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 610,
       nowMonoMs: 5_000,
+      nowWallMs: 1_010_000,
     });
     expect(summarizeEngineHours(resumed).totalSeconds).toBe(610);
     expect(summarizeEngineHours(resumed).currentTripSeconds).toBe(610);
@@ -129,6 +131,7 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 620,
       nowMonoMs: 15_000,
+      nowWallMs: 1_020_000,
     });
     expect(summarizeEngineHours(resumed).totalSeconds).toBe(620);
   });
@@ -141,6 +144,7 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 600,
       nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
     });
     const restored = resumeEngineHoursState(state);
     const next = applyEngineHoursTick(restored, {
@@ -149,10 +153,90 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 40,
       runTimeSec: 30,
       nowMonoMs: 2_000,
+      nowWallMs: 2_000_000,
     });
     expect(summarizeEngineHours(next).totalSeconds).toBe(630);
     expect(summarizeEngineHours(next).currentTripSeconds).toBe(30);
     expect(next.committedSeconds).toBe(600);
+  });
+
+  it("commits previous active trip when a longer new engine run starts while app was closed", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 1500,
+      speedKmh: 50,
+      coolantTempC: 85,
+      runTimeSec: 600,
+      nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
+    });
+    const restored = resumeEngineHoursState(state);
+    // Engine stopped, then a 900s trip started: new runS (900) > saved watermark (600)
+    const next = applyEngineHoursTick(restored, {
+      rpm: 900,
+      speedKmh: 0,
+      coolantTempC: 40,
+      runTimeSec: 900,
+      nowMonoMs: 2_000,
+      nowWallMs: 2_300_000,
+    });
+    expect(next.committedSeconds).toBe(600);
+    expect(summarizeEngineHours(next).currentTripSeconds).toBe(900);
+    expect(summarizeEngineHours(next).totalSeconds).toBe(1500);
+  });
+
+  it("keeps the same trip across a long app-closed gap when engine never stopped", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 1500,
+      speedKmh: 80,
+      coolantTempC: 85,
+      runTimeSec: 600,
+      nowMonoMs: 700_000,
+      nowWallMs: 1_000_000,
+    });
+    const restored = resumeEngineHoursState(state);
+    const next = applyEngineHoursTick(restored, {
+      rpm: 1500,
+      speedKmh: 80,
+      coolantTempC: 85,
+      runTimeSec: 3600,
+      nowMonoMs: 5_000,
+      nowWallMs: 4_000_000,
+    });
+    expect(next.committedSeconds).toBe(0);
+    expect(summarizeEngineHours(next).currentTripSeconds).toBe(3600);
+    expect(summarizeEngineHours(next).totalSeconds).toBe(3600);
+  });
+
+  it("does not lose the rebased trip when engine restarts while app is off and new run is longer", () => {
+    let state = createDefaultEngineHoursState(1_000_000);
+    state = applyEngineHoursTick(state, {
+      rpm: 800,
+      speedKmh: 0,
+      coolantTempC: 85,
+      runTimeSec: 3600,
+      nowMonoMs: 5_000_000,
+      nowWallMs: 1_000_000,
+    });
+    state = resetOilChangeInterval(state, {
+      nowWallMs: 1_000_000,
+      currentRunTimeSec: 3600,
+      odoKm: null,
+      oilNote: "",
+    });
+    const restored = resumeEngineHoursState(state);
+    const next = applyEngineHoursTick(restored, {
+      rpm: 800,
+      speedKmh: 0,
+      coolantTempC: 85,
+      runTimeSec: 4000,
+      nowMonoMs: 10_000,
+      nowWallMs: 2_000_000,
+    });
+    expect(next.committedSeconds).toBe(0);
+    expect(summarizeEngineHours(next).currentTripSeconds).toBe(4000);
+    expect(summarizeEngineHours(next).totalSeconds).toBe(4000);
   });
 
   it("continues a rebased trip after oil reset + reload without crediting pre-reset seconds", () => {
@@ -163,9 +247,10 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 3600,
       nowMonoMs: 5_000_000,
+      nowWallMs: 1_000_000,
     });
     state = resetOilChangeInterval(state, {
-      nowWallMs: 2_000_000,
+      nowWallMs: 1_000_000,
       currentRunTimeSec: 3600,
       odoKm: null,
       oilNote: "",
@@ -177,6 +262,7 @@ describe("EngineHoursTracker", () => {
       coolantTempC: 85,
       runTimeSec: 3720,
       nowMonoMs: 10_000,
+      nowWallMs: 1_120_000,
     });
     expect(summarizeEngineHours(next).totalSeconds).toBe(120);
   });

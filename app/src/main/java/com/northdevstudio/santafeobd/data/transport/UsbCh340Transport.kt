@@ -10,23 +10,27 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.northdevstudio.santafeobd.UsbBridgeTransport
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver
 import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 class UsbCh340Transport(
-    private val context: Context
-) : ObdTransport {
+    private val context: Context,
+    private val allowPermissionPrompt: () -> Boolean = { true },
+) : ObdTransport, UsbBridgeTransport {
 
     companion object {
         private const val ACTION_USB_PERMISSION =
@@ -39,6 +43,7 @@ class UsbCh340Transport(
         private const val WRITE_TIMEOUT_MS = 500
         private const val READ_CHUNK_TIMEOUT_MS = 100
         private const val PERMISSION_TIMEOUT_MS = 15_000L
+        private const val PERMISSION_DENIED_BACKOFF_MS = 45_000L
     }
 
     private val usbManager: UsbManager =
@@ -55,6 +60,11 @@ class UsbCh340Transport(
 
     @Volatile
     private var activeDeviceId: Int? = null
+
+    @Volatile
+    private var permissionDeniedBackoffUntilElapsed = 0L
+
+    private val portLock = Any()
 
     private var detachReceiverRegistered = false
 
@@ -78,6 +88,16 @@ class UsbCh340Transport(
 
         val device = driver.device
         if (!usbManager.hasPermission(device)) {
+            if (!allowPermissionPrompt()) {
+                return@withContext Result.failure(
+                    SecurityException("Нет разрешения Android на доступ к USB-адаптеру.")
+                )
+            }
+            if (SystemClock.elapsedRealtime() < permissionDeniedBackoffUntilElapsed) {
+                return@withContext Result.failure(
+                    SecurityException("Ожидание повторного запроса доступа к USB-адаптеру.")
+                )
+            }
             _isWaitingForPermission.value = true
             val granted = try {
                 requestUsbPermission(device)
@@ -85,10 +105,13 @@ class UsbCh340Transport(
                 _isWaitingForPermission.value = false
             }
             if (!granted) {
+                permissionDeniedBackoffUntilElapsed =
+                    SystemClock.elapsedRealtime() + PERMISSION_DENIED_BACKOFF_MS
                 return@withContext Result.failure(
                     SecurityException("Нет разрешения Android на доступ к USB-адаптеру.")
                 )
             }
+            permissionDeniedBackoffUntilElapsed = 0L
         }
 
         val connection = usbManager.openDevice(device)
@@ -119,8 +142,22 @@ class UsbCh340Transport(
                 port.purgeHwBuffers(true, true)
             }
 
-            serialPort = port
-            activeDeviceId = device.deviceId
+            val adopted = synchronized(portLock) {
+                if (isActive) {
+                    serialPort = port
+                    activeDeviceId = device.deviceId
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!adopted) {
+                runCatching { port.close() }
+                runCatching { connection.close() }
+                return@withContext Result.failure(
+                    IOException("Подключение к USB-адаптеру отменено")
+                )
+            }
             registerDetachReceiver()
             _isConnected.value = true
             Result.success(Unit)
@@ -159,6 +196,9 @@ class UsbCh340Transport(
         val response = StringBuilder()
 
         while (SystemClock.elapsedRealtime() < deadline) {
+            if (!isActive) {
+                throw CancellationException("Чтение ответа ELM327 отменено")
+            }
             val remaining = (deadline - SystemClock.elapsedRealtime()).toInt()
             if (remaining <= 0) break
 
@@ -186,6 +226,13 @@ class UsbCh340Transport(
         throw IOException(
             "Таймаут ожидания ответа ELM327 (${timeoutMs} мс). Получено: '${response.toString().trim()}'"
         )
+    }
+
+    override fun hasDeviceAttached(): Boolean = findCh340Driver() != null
+
+    override fun release() {
+        unregisterDetachReceiver()
+        closePortSafely()
     }
 
     private fun findCh340Driver(): UsbSerialDriver? {
@@ -272,9 +319,12 @@ class UsbCh340Transport(
     }
 
     private fun closePortSafely() {
-        val port = serialPort
-        serialPort = null
-        activeDeviceId = null
+        val port = synchronized(portLock) {
+            val current = serialPort
+            serialPort = null
+            activeDeviceId = null
+            current
+        }
         _isConnected.value = false
         runCatching { port?.close() }
     }

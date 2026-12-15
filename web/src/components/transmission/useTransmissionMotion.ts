@@ -47,6 +47,7 @@ export function useSpringNumber(
   const targetRef = useRef(target);
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number | null>(null);
+  const lastPublishRef = useRef(0);
   const [display, setDisplay] = useState<number>(startVal);
 
   targetRef.current = target;
@@ -72,7 +73,10 @@ export function useSpringNumber(
         config,
       );
       springRef.current = next;
-      setDisplay(next.value);
+      if (settled || ts - lastPublishRef.current >= 32) {
+        lastPublishRef.current = ts;
+        setDisplay(next.value);
+      }
 
       if (settled) {
         rafRef.current = null;

@@ -29,6 +29,7 @@
   --accent-soft: #102636;
   --accent-border: #38bdf8;
   --accent-on-solid: #071520;
+  --accent-glow: rgba(56, 189, 248, 0.45);
 
   /* Tachometer tracks */
   --rpm-track: #1f2735;
@@ -127,6 +128,7 @@
   --accent-soft: #e0f2fe;
   --accent-border: #0369a1;
   --accent-on-solid: #ffffff;
+  --accent-glow: rgba(3, 105, 161, 0.22);
 
   /* Tachometer tracks */
   --rpm-track: #d5dde8;
@@ -211,6 +213,7 @@
   --accent-soft: #2b2313;
   --accent-border: #f59e0b;
   --accent-on-solid: #181004;
+  --accent-glow: rgba(245, 158, 11, 0.42);
 }
 
 [data-theme="light"][data-accent="amber"] {
@@ -219,6 +222,7 @@
   --accent-soft: #fef3c7;
   --accent-border: #d97706;
   --accent-on-solid: #ffffff;
+  --accent-glow: rgba(180, 83, 9, 0.22);
 }
 
 [data-theme="dark"][data-accent="emerald"] {
@@ -227,6 +231,7 @@
   --accent-soft: #112a24;
   --accent-border: #34d399;
   --accent-on-solid: #051b14;
+  --accent-glow: rgba(52, 211, 153, 0.42);
 }
 
 [data-theme="light"][data-accent="emerald"] {
@@ -235,6 +240,7 @@
   --accent-soft: #d1fae5;
   --accent-border: #047857;
   --accent-on-solid: #ffffff;
+  --accent-glow: rgba(4, 120, 87, 0.22);
 }
 
 [data-theme="dark"][data-accent="ice"] {
@@ -243,6 +249,7 @@
   --accent-soft: #12243b;
   --accent-border: #60a5fa;
   --accent-on-solid: #071324;
+  --accent-glow: rgba(96, 165, 250, 0.45);
 }
 
 [data-theme="light"][data-accent="ice"] {
@@ -251,6 +258,79 @@
   --accent-soft: #dbeafe;
   --accent-border: #1d4ed8;
   --accent-on-solid: #ffffff;
+  --accent-glow: rgba(29, 78, 216, 0.22);
+}
+
+[data-theme="dark"][data-accent="titanium"] {
+  --accent: #cbd5e1;
+  --accent-bright: #e2e8f0;
+  --accent-soft: rgba(203, 213, 225, 0.18);
+  --accent-border: #cbd5e1;
+  --accent-on-solid: #0f172a;
+  --accent-glow: rgba(203, 213, 225, 0.34);
+}
+
+[data-theme="light"][data-accent="titanium"] {
+  --accent: #334155;
+  --accent-bright: #334155;
+  --accent-soft: rgba(51, 65, 85, 0.14);
+  --accent-border: #334155;
+  --accent-on-solid: #ffffff;
+  --accent-glow: rgba(51, 65, 85, 0.22);
+}
+
+[data-theme="dark"][data-accent="teal"] {
+  --accent: #2dd4bf;
+  --accent-bright: #5eead4;
+  --accent-soft: rgba(45, 212, 191, 0.18);
+  --accent-border: #2dd4bf;
+  --accent-on-solid: #042f2e;
+  --accent-glow: rgba(45, 212, 191, 0.42);
+}
+
+[data-theme="light"][data-accent="teal"] {
+  --accent: #0d9488;
+  --accent-bright: #0d9488;
+  --accent-soft: rgba(13, 148, 136, 0.14);
+  --accent-border: #0d9488;
+  --accent-on-solid: #ffffff;
+  --accent-glow: rgba(13, 148, 136, 0.22);
+}
+
+[data-theme="dark"][data-accent="amethyst"] {
+  --accent: #a78bfa;
+  --accent-bright: #c4b5fd;
+  --accent-soft: rgba(167, 139, 250, 0.2);
+  --accent-border: #a78bfa;
+  --accent-on-solid: #1e1038;
+  --accent-glow: rgba(167, 139, 250, 0.42);
+}
+
+[data-theme="light"][data-accent="amethyst"] {
+  --accent: #7c3aed;
+  --accent-bright: #7c3aed;
+  --accent-soft: rgba(124, 58, 237, 0.14);
+  --accent-border: #7c3aed;
+  --accent-on-solid: #ffffff;
+  --accent-glow: rgba(124, 58, 237, 0.22);
+}
+
+[data-theme="dark"][data-accent="copper"] {
+  --accent: #fb923c;
+  --accent-bright: #fdba74;
+  --accent-soft: rgba(251, 146, 60, 0.2);
+  --accent-border: #fb923c;
+  --accent-on-solid: #2b1203;
+  --accent-glow: rgba(251, 146, 60, 0.42);
+}
+
+[data-theme="light"][data-accent="copper"] {
+  --accent: #c2410c;
+  --accent-bright: #c2410c;
+  --accent-soft: rgba(194, 65, 12, 0.14);
+  --accent-border: #c2410c;
+  --accent-on-solid: #ffffff;
+  --accent-glow: rgba(194, 65, 12, 0.22);
 }
 
 /* High-contrast border, scale & secondary-copy refinement (theme-aware) */
@@ -396,41 +476,14 @@
   background: var(--scrollbar-thumb-hover);
 }
 
-@keyframes oledRedlinePulse {
-  0%, 100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
-}
 
-@keyframes oledWarnPulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.32;
-  }
-}
 
-.oled-redline-active {
-  animation: oledRedlinePulse 0.16s infinite ease-in-out;
-}
 
-.oled-warn-pulse {
-  animation: oledWarnPulse 0.72s infinite ease-in-out;
-}
+
+
 
 /* Realistic Optical Cockpit Stage Effects (compositor-friendly & subtle) */
-@keyframes cockpitPhotonFlow {
-  0% {
-    stroke-dashoffset: 220;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
+
 
 @keyframes cockpitIgnitionSweep {
   0% {
@@ -449,32 +502,11 @@
   }
 }
 
-@keyframes cockpitBreathGlow {
-  0%, 100% {
-    opacity: 0.62;
-  }
-  50% {
-    opacity: 1;
-  }
-}
 
-@keyframes cockpitGearOrbit {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
-}
 
-@keyframes cockpitRedlineCorona {
-  0%, 100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 0.92;
-  }
-}
+
+
+
 
 @keyframes cockpitPodShimmer {
   0% {
@@ -493,29 +525,13 @@
   }
 }
 
-.cockpit-photon-flow {
-  animation-name: cockpitPhotonFlow;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-}
+
 
 .cockpit-ignition-sweep {
   animation: cockpitIgnitionSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
 }
 
-.cockpit-breath-glow {
-  animation: cockpitBreathGlow 3.2s ease-in-out infinite;
-}
 
-.cockpit-gear-orbit {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: cockpitGearOrbit 18s linear infinite;
-}
-
-.cockpit-redline-corona {
-  animation: cockpitRedlineCorona 0.28s ease-in-out infinite;
-}
 
 .cockpit-pod-shimmer {
   animation: cockpitPodShimmer 1.4s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both;
@@ -548,31 +564,42 @@
   }
 }
 
-@keyframes dualShiftPulse {
-  0%, 100% {
-    opacity: 0.52;
-  }
-  50% {
-    opacity: 1;
+
+
+
+
+
+
+/* One-shot state-entry cues (no infinite loops). Only `from` is set so the animation
+   settles on the element's own opacity attribute and never overrides it afterwards. */
+@keyframes dualShiftFlash {
+  from {
+    opacity: 0.3;
   }
 }
 
-@keyframes dualThermalCritPulse {
-  0%, 100% {
-    opacity: 0.24;
-  }
-  50% {
-    opacity: 0.58;
+@keyframes dualThermalCritFlash {
+  from {
+    opacity: 0.85;
   }
 }
 
-@keyframes dualThermalIconPulse {
-  0%, 100% {
-    opacity: 0.72;
+@keyframes dualThermalIconFlash {
+  from {
+    opacity: 0.3;
   }
-  50% {
-    opacity: 1;
-  }
+}
+
+.dual-shift-pulse {
+  animation: dualShiftFlash 520ms ease-out 1;
+}
+
+.dual-thermal-crit-pulse {
+  animation: dualThermalCritFlash 700ms ease-out 1;
+}
+
+.dual-thermal-icon-pulse {
+  animation: dualThermalIconFlash 700ms ease-out 1;
 }
 
 .dual-gear-pop {
@@ -583,17 +610,7 @@
   animation: dualGearFlare 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.dual-shift-pulse {
-  animation: dualShiftPulse 340ms ease-in-out infinite;
-}
 
-.dual-thermal-crit-pulse {
-  animation: dualThermalCritPulse 900ms ease-in-out infinite;
-}
-
-.dual-thermal-icon-pulse {
-  animation: dualThermalIconPulse 900ms ease-in-out infinite;
-}
 
 @media (prefers-reduced-motion: reduce) {
   *,

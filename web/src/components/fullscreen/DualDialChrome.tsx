@@ -97,16 +97,12 @@ export const DualDialChrome = memo(function DualDialChrome({
         </linearGradient>
 
         {/* Subtle metallic brushed radial sheen */}
-        <linearGradient id={id('brushed-sheen')} x1="0%" y1="50%" x2="100%" y2="50%">
+        <linearGradient id={id('brushed-sheen')} x1="10%" y1="85%" x2="90%" y2="15%">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
           <stop offset="48%" stopColor="#ffffff" stopOpacity={isDark ? 0.045 : 0.12} />
           <stop offset="52%" stopColor="#ffffff" stopOpacity={isDark ? 0.015 : 0.04} />
           <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
         </linearGradient>
-
-        <clipPath id={id('glass-clip')}>
-          <circle cx="240" cy="240" r="190" />
-        </clipPath>
       </defs>
 
       {/* Outer deep cast housing shadow */}
@@ -123,29 +119,20 @@ export const DualDialChrome = memo(function DualDialChrome({
       <circle cx="240" cy="240" r="196" fill={`url(#${id('oled-face')})`} />
 
       {/* Precision concentric micro-lathe texture rings (recessed watch/OEM dial craft) */}
-      <g clipPath={`url(#${id('glass-clip')})`}>
-        {MICRO_GROOVE_RADII.map((r, idx) => (
-          <circle
-            key={r}
-            cx="240"
-            cy="240"
-            r={r}
-            fill="none"
-            stroke={isDark ? '#c6d6ec' : '#334155'}
-            strokeWidth={idx % 2 === 0 ? 0.65 : 0.4}
-            opacity={isDark ? (idx % 2 === 0 ? 0.048 : 0.026) : 0.055}
-          />
-        ))}
-        {/* Diagonal optical brushed sheen across substrate */}
-        <rect
-          x="48"
-          y="48"
-          width="384"
-          height="384"
-          fill={`url(#${id('brushed-sheen')})`}
-          transform="rotate(-32 240 240)"
+      {MICRO_GROOVE_RADII.map((r, idx) => (
+        <circle
+          key={r}
+          cx="240"
+          cy="240"
+          r={r}
+          fill="none"
+          stroke={isDark ? '#c6d6ec' : '#334155'}
+          strokeWidth={idx % 2 === 0 ? 0.65 : 0.4}
+          opacity={isDark ? (idx % 2 === 0 ? 0.048 : 0.026) : 0.055}
         />
-      </g>
+      ))}
+      {/* Diagonal optical brushed sheen across substrate (pre-clipped disc, no clipPath) */}
+      <circle cx="240" cy="240" r="188" fill={`url(#${id('brushed-sheen')})`} />
 
       {/* Deep ambient occlusion shadow around recessed well wall */}
       <circle cx="240" cy="240" r="191" fill={`url(#${id('recess-ao')})`} />
@@ -230,15 +217,11 @@ export const DualDialSapphireGlass = memo(function DualDialSapphireGlass({
   const id = (name: string) => `${uid}-${side}-${name}`;
 
   return (
-    <g pointerEvents="none" aria-hidden="true" clipPath={`url(#${id('glass-clip')})`}>
-      {/* Curved upper-left AR sapphire dome highlight */}
-      <ellipse
-        cx="206"
-        cy="128"
-        rx="168"
-        ry="98"
+    <g pointerEvents="none" aria-hidden="true">
+      {/* Curved upper-left AR sapphire dome highlight (pre-clipped to the glass circle, no clipPath) */}
+      <path
+        d="M 369.7 101.1 L 368.6 109.8 L 366.4 118.6 L 363.1 127.4 L 358.6 136.3 L 353.1 145.1 L 346.5 153.8 L 338.9 162.3 L 330.3 170.6 L 320.9 178.5 L 310.6 186.1 L 299.6 193.3 L 287.9 200.0 L 275.6 206.2 L 262.8 211.8 L 249.7 216.9 L 236.2 221.3 L 222.5 225.0 L 208.7 228.1 L 194.8 230.4 L 181.1 232.0 L 167.5 232.8 L 154.2 232.9 L 141.2 232.3 L 128.8 230.9 L 116.8 228.7 L 105.6 225.9 L 95.0 222.3 L 85.2 218.1 L 76.3 213.2 L 68.3 207.8 L 61.3 201.7 L 55.4 195.1 Z"
         fill={`url(#${id('sapphire-glare')})`}
-        transform="rotate(-16 206 128)"
       />
       {/* Whisper-thin sapphire optical edge refraction along upper arc */}
       <path

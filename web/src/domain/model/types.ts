@@ -55,16 +55,6 @@ export interface TelemetryState {
   readonly lastError: string | null;
 }
 
-export type DtcSource = "ECM" | "TCU";
-export type DtcKind = "stored" | "pending";
-
-export interface DtcEntry {
-  readonly code: string;
-  readonly source: DtcSource;
-  readonly kind: DtcKind;
-  readonly description: string;
-}
-
 export type LogDirection = "TX" | "RX" | "INFO" | "ERROR";
 
 export interface TerminalLogEntry {

@@ -303,80 +303,37 @@
 }
 
 /* Drivetrain animated torque flow (forward in D, backward in R) */
-@keyframes txFlowForward {
-  0% {
-    stroke-dashoffset: 24;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
 
-@keyframes txFlowReverse {
-  0% {
-    stroke-dashoffset: 0;
-  }
-  100% {
-    stroke-dashoffset: 24;
-  }
-}
 
-.tx-drivetrain-flow-fwd {
-  animation: txFlowForward 1.15s linear infinite;
-}
 
+
+.tx-drivetrain-flow-fwd,
 .tx-drivetrain-flow-rev {
-  animation: txFlowReverse 1.15s linear infinite;
+  stroke-dashoffset: 0;
 }
 
 /* Breathing thermodynamic ATF fluid channels */
-@keyframes txAtfBreathe {
-  0%, 100% {
-    opacity: 0.56;
-  }
-  50% {
-    opacity: 0.96;
-  }
-}
+
 
 .tx-atf-breathe {
-  animation: txAtfBreathe 3.2s ease-in-out infinite;
+  opacity: 0.72;
 }
 
 /* Restrained overheat ruby warning pulse */
-@keyframes txOverheatPulse {
-  0%, 100% {
-    opacity: 0.42;
-  }
-  50% {
-    opacity: 0.95;
-  }
-}
+
 
 .tx-overheat-pulse {
-  animation: txOverheatPulse 900ms ease-in-out infinite;
+  opacity: 0.86;
 }
 
 /* Live chart point optical beacon pulse */
-@keyframes txBeaconPing {
-  0% {
-    opacity: 0.72;
-    transform: scale(0.8);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(2.15);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(2.15);
-  }
-}
+
 
 .tx-beacon-ring {
   transform-box: fill-box;
   transform-origin: center;
-  animation: txBeaconPing 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+  opacity: 0.24;
+  transform: scale(1.5);
 }
 
 @media (prefers-reduced-motion: reduce) {

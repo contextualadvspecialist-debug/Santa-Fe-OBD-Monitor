@@ -1,25 +1,18 @@
 import { memo, useState } from 'react';
 import {
-  Bluetooth,
   Cable,
   PlugZap,
-  Radio,
   Unplug,
   X,
 } from 'lucide-react';
 import type { EcuConnectionState } from '../types/dashboard';
-import {
-  isWebBluetoothSupported,
-  isWebSerialSupported,
-} from '../utils/ecuClient';
+import { isWebSerialSupported } from '../utils/ecuClient';
 
 interface EcuConnectionPopoverProps {
   open: boolean;
   onClose: () => void;
   connection: EcuConnectionState;
   onConnectSerial: (baudRate: number) => Promise<void>;
-  onConnectBluetooth: () => Promise<void>;
-  onConnectWebSocket: (url: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
 }
 
@@ -31,17 +24,13 @@ export const EcuConnectionPopover = memo(
   onClose,
   connection,
   onConnectSerial,
-  onConnectBluetooth,
-  onConnectWebSocket,
   onDisconnect,
 }: EcuConnectionPopoverProps) {
   const [baudRate, setBaudRate] = useState<number>(38400);
-  const [wsUrl, setWsUrl] = useState<string>('ws://127.0.0.1:8765');
 
   if (!open) return null;
 
   const serialSupported = isWebSerialSupported();
-  const bleSupported = isWebBluetoothSupported();
   const isBusy = connection.status === 'connecting';
   const isConnected = connection.status === 'connected';
 
@@ -131,7 +120,7 @@ export const EcuConnectionPopover = memo(
               <button
                 type="button"
                 disabled={!serialSupported || isBusy}
-                onClick={() => void onConnectSerial(baudRate).catch(() => {})}
+                onClick={() => void onConnectSerial(baudRate).catch(() => undefined)}
                 className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border px-3.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45"
                 style={{
                   borderColor: 'var(--accent-border)',
@@ -165,75 +154,6 @@ export const EcuConnectionPopover = memo(
               </div>
             </div>
           </div>
-
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-divider)] bg-[var(--bg-card-recessed)] p-3 [@media(max-height:640px)]:p-2.5">
-            <div className="flex items-center gap-2">
-              <Bluetooth className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-              <div>
-                <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Bluetooth ELM327 (BLE)
-                </span>
-                <span className="block text-[10.5px] text-[var(--text-muted)]">
-                  Vgate iCar Pro / Viecar / OBDLink CX
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={!bleSupported || isBusy}
-              onClick={() => void onConnectBluetooth().catch(() => {})}
-              className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border px-3.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45"
-              style={{
-                borderColor: 'var(--accent-border)',
-                backgroundColor: 'var(--accent-soft)',
-                color: 'var(--accent-bright)',
-              }}
-            >
-              Подключить
-            </button>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onConnectWebSocket(wsUrl).catch(() => {});
-            }}
-            className="rounded-xl border border-[var(--border-divider)] bg-[var(--bg-card-recessed)] p-3 [@media(max-height:640px)]:p-2.5"
-          >
-            <div className="flex items-center gap-2">
-              <Radio className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-              <div>
-                <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Локальный шлюз ГУ (WebSocket)
-                </span>
-                <span className="block text-[10.5px] text-[var(--text-muted)]">
-                  Служба OBD на Android ГУ или CAN-шлюз
-                </span>
-              </div>
-            </div>
-            <div className="mt-2.5 flex items-center gap-2 [@media(max-height:640px)]:mt-2">
-              <input
-                type="text"
-                value={wsUrl}
-                onChange={(e) => setWsUrl(e.target.value)}
-                aria-label="Адрес WebSocket шлюза OBD-II"
-                placeholder="ws://127.0.0.1:8765"
-                className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 font-telemetry text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={isBusy}
-                className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border px-4 text-xs font-semibold transition-colors disabled:opacity-45"
-                style={{
-                  borderColor: 'var(--accent-border)',
-                  backgroundColor: 'var(--accent-soft)',
-                  color: 'var(--accent-bright)',
-                }}
-              >
-                Войти
-              </button>
-            </div>
-          </form>
         </div>
       </div>
     </>
@@ -246,8 +166,6 @@ export const EcuConnectionPopover = memo(
       prev.connection === next.connection &&
       prev.onClose === next.onClose &&
       prev.onConnectSerial === next.onConnectSerial &&
-      prev.onConnectBluetooth === next.onConnectBluetooth &&
-      prev.onConnectWebSocket === next.onConnectWebSocket &&
       prev.onDisconnect === next.onDisconnect
     );
   },

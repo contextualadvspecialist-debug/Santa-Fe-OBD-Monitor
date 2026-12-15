@@ -397,17 +397,6 @@ export function TorqueConverterCard({
                 <stop offset="58%" stopColor="#ffffff" stopOpacity="0" />
               </linearGradient>
 
-              {/* Volumetric optical needle glow */}
-              <filter id={id('needle-glow')} x="-50%" y="-50%" width="200%" height="200%">
-                <feDropShadow
-                  dx="0"
-                  dy="0"
-                  stdDeviation={isDark ? '4.2' : '1.5'}
-                  floodColor={activeColor}
-                  floodOpacity={isDark ? '0.92' : '0.45'}
-                />
-              </filter>
-
               <clipPath id={id('glass-clip')}>
                 <circle cx={DIAL_CX} cy={DIAL_CY} r="103.5" />
               </clipPath>
@@ -428,7 +417,7 @@ export function TorqueConverterCard({
             <circle cx={DIAL_CX} cy={DIAL_CY} r="113" fill={`url(#${id('dial-face')})`} />
 
             {/* Concentric precision lathe micro-grooves + diagonal brushed metal sheen */}
-            <g clipPath={`url(#${id('glass-clip')})`} aria-hidden="true">
+            <g aria-hidden="true">
               {[62, 68, 74, 80, 86, 92, 98].map((r, idx) => (
                 <circle
                   key={r}
@@ -441,11 +430,10 @@ export function TorqueConverterCard({
                   opacity={isDark ? (idx % 2 === 0 ? 0.062 : 0.032) : 0.062}
                 />
               ))}
-              <rect
-                x={DIAL_CX - 106}
-                y={DIAL_CY - 106}
-                width="212"
-                height="212"
+              <circle
+                cx={DIAL_CX}
+                cy={DIAL_CY}
+                r="103.5"
                 fill={`url(#${id('dial-sheen')})`}
                 transform={`rotate(-28 ${DIAL_CX} ${DIAL_CY})`}
               />
@@ -664,10 +652,21 @@ export function TorqueConverterCard({
 
             {/* Sharp 3D optical glowing needle with white hot inner filament */}
             <g
-              filter={isLive && glowEnabled ? `url(#${id('needle-glow')})` : undefined}
               opacity={isLive ? 1 : 0.45}
               aria-hidden="true"
             >
+              {isLive && glowEnabled && (
+                <line
+                  x1={needleTail.x}
+                  y1={needleTail.y}
+                  x2={needleTip.x}
+                  y2={needleTip.y}
+                  stroke={activeColor}
+                  strokeWidth={isDark ? 7 : 5}
+                  strokeLinecap="round"
+                  opacity={isDark ? 0.28 : 0.18}
+                />
+              )}
               <polygon
                 points={`${needleTip.x},${needleTip.y} ${needleLeft.x},${needleLeft.y} ${needleRight.x},${needleRight.y}`}
                 fill={activeColor}

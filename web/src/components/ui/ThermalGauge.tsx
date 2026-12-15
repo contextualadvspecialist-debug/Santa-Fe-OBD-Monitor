@@ -58,8 +58,6 @@ function ColumnTrendGauge({
 }) {
   const uid = useId().replace(/:/g, '');
   const zoneGradId = `${uid}-zone`;
-  const areaMaskId = `${uid}-area-mask`;
-  const areaMaskGradId = `${uid}-area-mask-grad`;
   const critZoneGradId = `${uid}-crit-zone`;
   const dropLineGradId = `${uid}-drop`;
 
@@ -152,7 +150,7 @@ function ColumnTrendGauge({
   const toY = (t: number) =>
     padTop + plotH * (1 - getThermalPercent(t, spec) / 100);
 
-  const { coords, avgCoords, linePath, avgPath, areaPath, lastPt } = useMemo(() => {
+  const { avgCoords, linePath, avgPath, areaPath, lastPt } = useMemo(() => {
     if (!hasData || history.length === 0) {
       return {
         coords: [] as Array<{ x: number; y: number }>,
@@ -314,24 +312,6 @@ function ColumnTrendGauge({
               />
               <stop offset="100%" stopColor="var(--status-cold)" />
             </linearGradient>
-
-            {/* Vertical luminosity mask for layered atmospheric area fill */}
-            <linearGradient
-              id={areaMaskGradId}
-              gradientUnits="userSpaceOnUse"
-              x1="0"
-              y1={Math.min(...coords.map((p) => p.y), padTop)}
-              x2="0"
-              y2={baselineY}
-            >
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.42" />
-              <stop offset="36%" stopColor="#ffffff" stopOpacity="0.20" />
-              <stop offset="80%" stopColor="#ffffff" stopOpacity="0.05" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0.01" />
-            </linearGradient>
-            <mask id={areaMaskId}>
-              <rect x="0" y="0" width={w} height={h} fill={`url(#${areaMaskGradId})`} />
-            </mask>
 
             {/* Overheat ceiling zone gradient */}
             <linearGradient
@@ -554,12 +534,12 @@ function ColumnTrendGauge({
             </>
           )}
 
-          {/* 2D thermal-zone masked gradient area under curve */}
+          {/* 2D thermal-zone gradient area under curve */}
           {areaPath && (
             <path
               d={areaPath}
               fill={`url(#${zoneGradId})`}
-              mask={`url(#${areaMaskId})`}
+              fillOpacity="0.16"
             />
           )}
 

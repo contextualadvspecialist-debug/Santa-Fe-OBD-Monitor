@@ -15,12 +15,15 @@ import type { Elm327Client } from "./Elm327Client";
 
 const ENGINE_HEADER = "7E0";
 const SLOW_POLL_INTERVAL_MS = 2500;
+const SLOW_SWEEP_STEPS = 5;
 const TCU_BACKOFF_INTERVAL_MS = 4000;
 const RECONNECT_DELAY_MS = 2500;
 const CYCLE_IDLE_DELAY_MS = 40;
 const ACC_POLL_DELAY_USB_MS = 4500;
 const MAX_CONSECUTIVE_ENGINE_ERRORS = 3;
 const HZ_WINDOW_SIZE = 10;
+// Consecutive failed TCU polls after which the held gear is considered stale.
+const TCU_GEAR_HOLD_MAX_MISSES = 5;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -141,6 +144,8 @@ export class PollingController {
           pollingHz: 0,
           isAccStandby: false,
           lastError: null,
+          // A new session must not display a gear confirmed by the previous one
+          gear: "—",
         });
 
         await transport.connect(baudRate);
@@ -189,7 +194,10 @@ export class PollingController {
     let consecutiveEngineErrors = 0;
     let consecutiveTcuErrors = 0;
     let lastSlowPollAtMs = 0;
+    let slowStepIndex = 0;
     let lastTcuAttemptAtMs = 0;
+    // Gear confirmed by the TCU in THIS session only (never inherited across reconnects)
+    let lastTcuGear: GearState = "—";
     let tcuWarning: string | null = null;
     let crankMinV: number | null = this.telemetryState.crankMinVoltageV;
     let wasEngineRunning = false;
@@ -206,7 +214,62 @@ export class PollingController {
       const nowMs = Date.now();
       let hadEngineSuccess = false;
 
-      // 1. Fast Engine Loop (7E0): RPM + Speed (+ optional Eco MAP/Load)
+      // 1. TCU Loop first (Hyundai 7E1 21A0): Gear + Selector + ATF + TCC + Slip in one frame.
+      // Results are published immediately so the gear display does not wait for engine/slow PIDs.
+      let nextAtf = this.telemetryState.atfTempC;
+      let nextGear: GearState = this.telemetryState.gear;
+      let nextSelector: SelectorState = this.telemetryState.selector;
+      let nextTcc: boolean | null = this.telemetryState.tccLocked;
+      let nextSlip: number | null = this.telemetryState.slipRpm;
+      let gearFromTcu = false;
+
+      const tcuInBackoff =
+        consecutiveTcuErrors >= 3 && nowMs - lastTcuAttemptAtMs < TCU_BACKOFF_INTERVAL_MS;
+
+      if (!tcuInBackoff && !this.telemetryState.isAccStandby) {
+        lastTcuAttemptAtMs = nowMs;
+        try {
+          const tcuRaw = await this.elmClient.queryPid(tcuCfg.header, tcuCfg.pid, 1200);
+          const parsedTcu = HyundaiTcuParser.parse(tcuRaw, tcuCfg);
+          if (parsedTcu !== null) {
+            consecutiveTcuErrors = 0;
+            tcuWarning = null;
+            const patch: { -readonly [K in keyof TelemetryState]?: TelemetryState[K] } = {};
+            if (parsedTcu.atfTempC !== null) {
+              nextAtf = parsedTcu.atfTempC;
+              patch.atfTempC = parsedTcu.atfTempC;
+            }
+            if (parsedTcu.selector !== "—") {
+              nextSelector = parsedTcu.selector;
+              patch.selector = parsedTcu.selector;
+            }
+            if (parsedTcu.tccLocked !== null) {
+              nextTcc = parsedTcu.tccLocked;
+              patch.tccLocked = parsedTcu.tccLocked;
+            }
+            if (parsedTcu.slipRpm !== null) {
+              nextSlip = parsedTcu.slipRpm;
+              patch.slipRpm = parsedTcu.slipRpm;
+            }
+            if (parsedTcu.gear !== "—") {
+              nextGear = parsedTcu.gear;
+              lastTcuGear = parsedTcu.gear;
+              gearFromTcu = true;
+              patch.gear = parsedTcu.gear;
+            }
+            if (Object.keys(patch).length > 0) {
+              this.updateTelemetry(patch);
+            }
+          } else {
+            consecutiveTcuErrors += 1;
+          }
+        } catch {
+          consecutiveTcuErrors += 1;
+          tcuWarning = `Нет ответа от ${tcuCfg.header} (${tcuCfg.pid})`;
+        }
+      }
+
+      // 2. Fast Engine Loop (7E0): RPM + Speed (+ optional Eco MAP/Load)
       let nextRpm = this.telemetryState.rpm;
       let nextSpeed = this.telemetryState.speedKmh;
       let nextMap = this.config.enableEcoPids ? this.telemetryState.mapKpa : null;
@@ -258,6 +321,7 @@ export class PollingController {
               coolantTempC: null,
               runTimeSec: 0,
               nowMonoMs: getMonotonicMs(),
+              nowWallMs: Date.now(),
             });
             this.updateTelemetry({
               connectionState: { kind: "Connected" },
@@ -284,64 +348,79 @@ export class PollingController {
         }
       }
 
-      // 2. Slow Engine Loop (every 2.5s): Coolant, CVVT Oil (2101), RunTime (011F), Voltages (0142 + ATRV)
+      // 3. Slow Engine Loop: one query per cycle, sweep restarted every 2.5s
+      // (Voltage 0142, Coolant, CVVT Oil 2101, RunTime 011F, ATRV) so 21A0 never waits for a burst
       let nextCoolant = this.telemetryState.coolantTempC;
       let nextCvvtOil = this.telemetryState.cvvtOilTempC;
       let nextRunTimeSec = this.telemetryState.runTimeSec;
       let nextEcuV = this.telemetryState.ecuVoltageV;
       let nextObdV = this.telemetryState.obdVoltageV;
 
-      if (hadEngineSuccess && (nowMs - lastSlowPollAtMs >= SLOW_POLL_INTERVAL_MS || lastSlowPollAtMs === 0)) {
-        lastSlowPollAtMs = nowMs;
-
-        try {
-          const coolantRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0105");
-          const parsed = StandardPidParser.parseCoolantTempC(coolantRaw);
-          if (parsed !== null) nextCoolant = parsed;
-        } catch {
-          // Keep last valid coolant
+      if (hadEngineSuccess) {
+        const sweepDue =
+          lastSlowPollAtMs === 0 || nowMs - lastSlowPollAtMs >= SLOW_POLL_INTERVAL_MS;
+        if (slowStepIndex >= SLOW_SWEEP_STEPS && sweepDue) {
+          slowStepIndex = 0;
         }
-
-        try {
-          const oilRaw = await this.elmClient.queryPid(ENGINE_HEADER, "2101", 1200);
-          const parsedOil = StandardPidParser.parseCvvtOilTempC(oilRaw);
-          if (parsedOil !== null) nextCvvtOil = parsedOil;
-        } catch {
-          // Keep last valid CVVT oil temp
+        if (slowStepIndex === 0 && sweepDue) {
+          lastSlowPollAtMs = nowMs;
         }
+      }
 
-        try {
-          const runRaw = await this.elmClient.queryPid(ENGINE_HEADER, "011F");
-          const parsedRun = StandardPidParser.parseRunTimeSec(runRaw);
-          if (parsedRun !== null) nextRunTimeSec = parsedRun;
-        } catch {
-          // Keep last valid run time
-        }
+      if (hadEngineSuccess && slowStepIndex < SLOW_SWEEP_STEPS) {
+        const slowStep = slowStepIndex;
+        slowStepIndex += 1;
 
-        try {
-          const vRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0142");
-          const parsedV = StandardPidParser.parseControlModuleVoltage(vRaw);
-          if (parsedV !== null) {
-            nextEcuV = parsedV;
-            const isRunningNow = nextRpm !== null && nextRpm >= 300;
-            if (isRunningNow && !wasEngineRunning) {
-              // Preserve a crank dip captured before rpm crossed the running threshold
-              crankMinV =
-                crankMinV === null ? parsedV : Math.min(crankMinV, parsedV);
-            } else if (crankMinV === null || parsedV < crankMinV) {
-              crankMinV = parsedV;
+        if (slowStep === 0) {
+          try {
+            const vRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0142");
+            const parsedV = StandardPidParser.parseControlModuleVoltage(vRaw);
+            if (parsedV !== null) {
+              nextEcuV = parsedV;
+              const isRunningNow = nextRpm !== null && nextRpm >= 300;
+              if (isRunningNow && !wasEngineRunning) {
+                // Preserve a crank dip captured before rpm crossed the running threshold
+                crankMinV =
+                  crankMinV === null ? parsedV : Math.min(crankMinV, parsedV);
+              } else if (crankMinV === null || parsedV < crankMinV) {
+                crankMinV = parsedV;
+              }
             }
+          } catch {
+            // Keep last valid ECU voltage
           }
-        } catch {
-          // Keep last valid ECU voltage
-        }
-
-        try {
-          const atrvRaw = await this.elmClient.queryAtCommand("ATRV");
-          const parsedAtrv = StandardPidParser.parseAtrvVoltage(atrvRaw);
-          if (parsedAtrv !== null) nextObdV = parsedAtrv;
-        } catch {
-          // Keep last valid ATRV
+        } else if (slowStep === 1) {
+          try {
+            const coolantRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0105");
+            const parsed = StandardPidParser.parseCoolantTempC(coolantRaw);
+            if (parsed !== null) nextCoolant = parsed;
+          } catch {
+            // Keep last valid coolant
+          }
+        } else if (slowStep === 2) {
+          try {
+            const oilRaw = await this.elmClient.queryPid(ENGINE_HEADER, "2101", 1200);
+            const parsedOil = StandardPidParser.parseCvvtOilTempC(oilRaw);
+            if (parsedOil !== null) nextCvvtOil = parsedOil;
+          } catch {
+            // Keep last valid CVVT oil temp
+          }
+        } else if (slowStep === 3) {
+          try {
+            const runRaw = await this.elmClient.queryPid(ENGINE_HEADER, "011F");
+            const parsedRun = StandardPidParser.parseRunTimeSec(runRaw);
+            if (parsedRun !== null) nextRunTimeSec = parsedRun;
+          } catch {
+            // Keep last valid run time
+          }
+        } else {
+          try {
+            const atrvRaw = await this.elmClient.queryAtCommand("ATRV");
+            const parsedAtrv = StandardPidParser.parseAtrvVoltage(atrvRaw);
+            if (parsedAtrv !== null) nextObdV = parsedAtrv;
+          } catch {
+            // Keep last valid ATRV
+          }
         }
       }
 
@@ -352,44 +431,18 @@ export class PollingController {
         crankMinV = null;
       }
 
-      // 3. TCU Loop (Hyundai 7E1 21A0): Gear + Selector + ATF + TCC + Slip in one frame
-      let nextAtf = this.telemetryState.atfTempC;
-      let nextGear: GearState = this.telemetryState.gear;
-      let nextSelector: SelectorState = this.telemetryState.selector;
-      let nextTcc: boolean | null = this.telemetryState.tccLocked;
-      let nextSlip: number | null = this.telemetryState.slipRpm;
-      let gearFromTcu = false;
-
-      const tcuInBackoff =
-        consecutiveTcuErrors >= 3 && nowMs - lastTcuAttemptAtMs < TCU_BACKOFF_INTERVAL_MS;
-
-      if (!tcuInBackoff) {
-        lastTcuAttemptAtMs = nowMs;
-        try {
-          const tcuRaw = await this.elmClient.queryPid(tcuCfg.header, tcuCfg.pid, 1200);
-          const parsedTcu = HyundaiTcuParser.parse(tcuRaw, tcuCfg);
-          if (parsedTcu !== null) {
-            consecutiveTcuErrors = 0;
-            tcuWarning = null;
-            if (parsedTcu.atfTempC !== null) nextAtf = parsedTcu.atfTempC;
-            if (parsedTcu.selector !== "—") nextSelector = parsedTcu.selector;
-            if (parsedTcu.tccLocked !== null) nextTcc = parsedTcu.tccLocked;
-            if (parsedTcu.slipRpm !== null) nextSlip = parsedTcu.slipRpm;
-            if (parsedTcu.gear !== "—") {
-              nextGear = parsedTcu.gear;
-              gearFromTcu = true;
-            }
-          } else {
-            consecutiveTcuErrors += 1;
-          }
-        } catch {
-          consecutiveTcuErrors += 1;
-          tcuWarning = `Нет ответа от ${tcuCfg.header} (${tcuCfg.pid})`;
-        }
-      }
-
       if (!gearFromTcu) {
-        if (tcuCfg.useGearFallback) {
+        const holdExpired = consecutiveTcuErrors >= TCU_GEAR_HOLD_MAX_MISSES;
+        const leftDrive = nextSelector !== "D" && nextSelector !== "M";
+        if (holdExpired || leftDrive) {
+          // Stale hold: drop it so the display (below) is refreshed instead of stuck
+          lastTcuGear = "—";
+        }
+        if (lastTcuGear !== "—") {
+          // Hold the last confirmed TCU gear through transient misses; RPM/speed
+          // estimation can pick a neighboring gear and causes visible flicker.
+          nextGear = lastTcuGear;
+        } else if (tcuCfg.useGearFallback) {
           nextGear = GearEstimator.estimate(nextRpm, nextSpeed);
         } else {
           nextGear = "—";
@@ -420,6 +473,7 @@ export class PollingController {
           coolantTempC: nextCoolant,
           runTimeSec: nextRunTimeSec,
           nowMonoMs: getMonotonicMs(),
+          nowWallMs: Date.now(),
         });
       }
 

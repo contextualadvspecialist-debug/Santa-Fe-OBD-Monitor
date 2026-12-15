@@ -58,8 +58,8 @@ export function AutomotiveNavIcon({
   const cutoutStroke = isActive ? 'var(--accent-soft)' : 'var(--bg-sidebar)';
 
   switch (tab) {
-    /* 1. ГЛАВНАЯ — Automotive Speedometer / Instrument Cluster */
-    case 'home':
+    /* 1. ДАШБОРД — Automotive Speedometer / Instrument Cluster */
+    case 'custom':
       if (isSolid) {
         return (
           <svg {...commonProps}>
@@ -125,8 +125,8 @@ export function AutomotiveNavIcon({
         </svg>
       );
 
-    /* 2. МОЙ ЭКРАН — Custom Modular Cockpit Widgets */
-    case 'custom':
+    /* 2. ГЛАВНАЯ — Custom Modular Cockpit Widgets */
+    case 'home':
       if (isSolid) {
         return (
           <svg {...commonProps}>
@@ -420,46 +420,7 @@ export function AutomotiveNavIcon({
         </svg>
       );
 
-    /* 7. ОШИБКИ — OBD-II Diagnostic Warning Triangle */
-    case 'dtc':
-      if (isSolid) {
-        return (
-          <svg {...commonProps}>
-            <path
-              d="M12.22 4.92a2.05 2.05 0 0 1 3.56 0l8.78 15.32A2.05 2.05 0 0 1 22.78 23.3H5.22a2.05 2.05 0 0 1-1.78-3.06l8.78-15.32Z"
-              fill="currentColor"
-            />
-            <path
-              d="M14 10.6v5.4"
-              stroke={cutoutStroke}
-              strokeWidth="2.6"
-              strokeLinecap="round"
-            />
-            <circle cx="14" cy="19.3" r="1.5" fill={cutoutStroke} />
-          </svg>
-        );
-      }
-      return (
-        <svg {...commonProps}>
-          <path
-            d="M12.6 5.4a1.62 1.62 0 0 1 2.8 0l8.5 14.9a1.62 1.62 0 0 1-1.4 2.4H5.5a1.62 1.62 0 0 1-1.4-2.4l8.5-14.9Z"
-            fill="currentColor"
-            fillOpacity={fillOpacity}
-            stroke="currentColor"
-            strokeWidth={outerStroke}
-            strokeLinejoin={lineJoin}
-          />
-          <path
-            d="M14 11v5.2"
-            stroke="currentColor"
-            strokeWidth={outerStroke + 0.15}
-            strokeLinecap="round"
-          />
-          <circle cx="14" cy="19.3" r="1.35" fill="currentColor" />
-        </svg>
-      );
-
-    /* 8. НАСТРОЙКИ — Precision Cockpit Sliders */
+    /* 7. НАСТРОЙКИ — Precision Cockpit Sliders */
     case 'settings':
       if (isSolid) {
         return (

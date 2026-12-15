@@ -19,6 +19,7 @@ export interface EngineHoursState {
   readonly currentTripBaseRunS: number;
   readonly currentTripMaxRunS: number;
   readonly currentTripStartMonoMs: number | null;
+  readonly currentTripStartWallMs: number | null;
   readonly lastTickMonoMs: number | null;
   readonly idleSeconds: number;
   readonly coldSeconds: number;
@@ -32,6 +33,7 @@ export interface EngineHoursTick {
   readonly coolantTempC: number | null;
   readonly runTimeSec: number | null;
   readonly nowMonoMs: number;
+  readonly nowWallMs?: number;
 }
 
 export interface EngineHoursSummary {
@@ -48,6 +50,7 @@ export interface EngineHoursSummary {
 
 const MIN_RUNNING_RPM = 300;
 const SAME_TRIP_TOLERANCE_MS = 30_000;
+const SAME_TRIP_START_WALL_TOLERANCE_MS = 90_000;
 const FALLBACK_MAX_STEP_SEC = 5;
 const RUN_TIME_ROLLOVER_HIGH = 60_000;
 const RUN_TIME_ROLLOVER_LOW = 3_600;
@@ -62,6 +65,7 @@ export function createDefaultEngineHoursState(nowWallMs = Date.now()): EngineHou
     currentTripBaseRunS: 0,
     currentTripMaxRunS: 0,
     currentTripStartMonoMs: null,
+    currentTripStartWallMs: null,
     lastTickMonoMs: null,
     idleSeconds: 0,
     coldSeconds: 0,
@@ -122,6 +126,7 @@ export function applyEngineHoursTick(
   tick: EngineHoursTick,
 ): EngineHoursState {
   const engineRunning = tick.rpm !== null && tick.rpm >= MIN_RUNNING_RPM;
+  const nowWallMs = tick.nowWallMs ?? Date.now();
 
   // Engine off (ACC or IGN ON): close open trip if runTimeSec reset to 0 or absent
   if (!engineRunning) {
@@ -133,6 +138,7 @@ export function applyEngineHoursTick(
         currentTripBaseRunS: 0,
         currentTripMaxRunS: 0,
         currentTripStartMonoMs: null,
+        currentTripStartWallMs: null,
         lastTickMonoMs: tick.nowMonoMs,
       };
     }
@@ -146,11 +152,13 @@ export function applyEngineHoursTick(
   let currentTripBaseRunS = state.currentTripBaseRunS;
   let currentTripMaxRunS = state.currentTripMaxRunS;
   let currentTripStartMonoMs = state.currentTripStartMonoMs;
+  let currentTripStartWallMs = state.currentTripStartWallMs;
   let deltaSec = 0;
 
   if (tick.runTimeSec !== null) {
     const runS = Math.max(0, Math.trunc(tick.runTimeSec));
     const inferredStartMonoMs = tick.nowMonoMs - runS * 1000;
+    const inferredStartWallMs = nowWallMs - runS * 1000;
 
     if (currentTripStartMonoMs === null) {
       const hasPendingTrip = currentTripMaxRunS > 0 || currentTripBaseRunS > 0;
@@ -159,19 +167,30 @@ export function applyEngineHoursTick(
         currentTripBaseRunS = 0;
         currentTripMaxRunS = runS;
         currentTripStartMonoMs = inferredStartMonoMs;
+        currentTripStartWallMs = inferredStartWallMs;
         deltaSec = runS;
-      } else if (runS >= currentTripMaxRunS) {
-        // Resumed after app reload (or after oil reset): continue the same trip watermark
-        deltaSec = runS - currentTripMaxRunS;
-        currentTripMaxRunS = runS;
-        currentTripStartMonoMs = inferredStartMonoMs;
       } else {
-        // Engine ran while the head unit was off: finish that trip and start a new one
-        committedSeconds += getActiveTripSeconds(state);
-        currentTripBaseRunS = 0;
-        currentTripMaxRunS = runS;
-        currentTripStartMonoMs = inferredStartMonoMs;
-        deltaSec = runS;
+        // Resumed after app reload: 011F alone cannot distinguish "same engine run"
+        // from "engine restarted while app was off" when the new run is longer than
+        // the saved watermark. Compare inferred engine-start wall times instead.
+        const sameTripByWall =
+          currentTripStartWallMs === null ||
+          Math.abs(inferredStartWallMs - currentTripStartWallMs) <=
+            SAME_TRIP_START_WALL_TOLERANCE_MS;
+        if (sameTripByWall && runS >= currentTripMaxRunS) {
+          deltaSec = runS - currentTripMaxRunS;
+          currentTripMaxRunS = runS;
+          currentTripStartMonoMs = inferredStartMonoMs;
+          currentTripStartWallMs = currentTripStartWallMs ?? inferredStartWallMs;
+        } else {
+          // Engine was stopped and restarted while app was off: commit finished trip
+          committedSeconds += getActiveTripSeconds(state);
+          currentTripBaseRunS = 0;
+          currentTripMaxRunS = runS;
+          currentTripStartMonoMs = inferredStartMonoMs;
+          currentTripStartWallMs = inferredStartWallMs;
+          deltaSec = runS;
+        }
       }
     } else {
       const startDriftMs = Math.abs(inferredStartMonoMs - currentTripStartMonoMs);
@@ -186,6 +205,7 @@ export function applyEngineHoursTick(
         currentTripBaseRunS = 0;
         currentTripMaxRunS = runS;
         currentTripStartMonoMs = inferredStartMonoMs;
+        currentTripStartWallMs = inferredStartWallMs;
         deltaSec = runS;
       } else if (startDriftMs <= SAME_TRIP_TOLERANCE_MS) {
         // Same engine run: advance watermark (allow fallback overshoot without double counting)
@@ -193,12 +213,16 @@ export function applyEngineHoursTick(
           deltaSec = runS - currentTripMaxRunS;
           currentTripMaxRunS = runS;
         }
+        if (currentTripStartWallMs === null) {
+          currentTripStartWallMs = inferredStartWallMs;
+        }
       } else {
         // Engine was restarted between samples
         committedSeconds += getActiveTripSeconds(state);
         currentTripBaseRunS = 0;
         currentTripMaxRunS = runS;
         currentTripStartMonoMs = inferredStartMonoMs;
+        currentTripStartWallMs = inferredStartWallMs;
         deltaSec = runS;
       }
     }
@@ -236,6 +260,7 @@ export function applyEngineHoursTick(
     currentTripBaseRunS,
     currentTripMaxRunS,
     currentTripStartMonoMs,
+    currentTripStartWallMs,
     lastTickMonoMs: tick.nowMonoMs,
     idleSeconds,
     coldSeconds,

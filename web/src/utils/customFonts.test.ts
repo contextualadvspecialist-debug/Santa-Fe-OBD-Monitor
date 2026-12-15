@@ -5,6 +5,7 @@ import {
   createCustomFontRecord,
   formatUploadedFontName,
   isValidTelemetryFontId,
+  purgeShadowedBuiltInFonts,
   removeCustomFontFromList,
   resolveActiveCustomFont,
 } from './customFonts';
@@ -35,6 +36,7 @@ test('isValidTelemetryFontId and removeCustomFontFromList preserve built-ins and
   assert.equal(isValidTelemetryFontId('helios', list), true);
   assert.equal(isValidTelemetryFontId('tt-fors', list), true);
   assert.equal(isValidTelemetryFontId('tt-commons', list), true);
+  assert.equal(isValidTelemetryFontId('ds-digital', list), true);
   assert.equal(isValidTelemetryFontId(customA.id, list), true);
   assert.equal(isValidTelemetryFontId('custom-missing', list), false);
 
@@ -50,4 +52,26 @@ test('isValidTelemetryFontId and removeCustomFontFromList preserve built-ins and
   const res2 = removeCustomFontFromList(list, customB.id, customB.id);
   assert.equal(res2.nextFonts.length, 1);
   assert.equal(res2.nextActiveFontId, 'helios');
+});
+
+test('purgeShadowedBuiltInFonts skips the CSS-connected DS-Digital face', () => {
+  const faces = [
+    { family: 'DS-Digital' },
+    { family: '"Helios"' },
+    { family: 'TT Fors' },
+    { family: 'SomeOtherFont' },
+  ];
+  const deleted: string[] = [];
+  const fontSet = {
+    forEach(callback: (face: { family: string }) => void) {
+      faces.forEach((face) => callback(face));
+    },
+    delete(face: { family: string }) {
+      deleted.push(face.family);
+      return true;
+    },
+  };
+
+  assert.equal(purgeShadowedBuiltInFonts(fontSet as unknown as FontFaceSet), 2);
+  assert.deepEqual(deleted, ['"Helios"', 'TT Fors']);
 });

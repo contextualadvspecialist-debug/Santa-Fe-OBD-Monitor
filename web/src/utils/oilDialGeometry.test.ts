@@ -58,6 +58,24 @@ test('buildOilDialTicks produces 5h micro, 10h minor, and 50h major ticks with c
   assert.equal(ticks300[ticks300.length - 1].deg, 360);
 });
 
+test('buildOilDialTicks ends exactly at arbitrary custom limits without overflow', () => {
+  const ticks333 = buildOilDialTicks(333);
+  const last = ticks333[ticks333.length - 1];
+  assert.equal(last.hours, 333);
+  assert.equal(last.deg, 360);
+  assert.equal(last.kind, 'major');
+  assert.equal(last.label, '333');
+  assert.ok(ticks333.every((t) => t.hours <= 333));
+  assert.equal(ticks333[ticks333.length - 2].hours, 325);
+
+  // Major label within 25h of a non-multiple limit is suppressed
+  const ticks310 = buildOilDialTicks(310);
+  const major300 = ticks310.find((t) => t.hours === 300);
+  assert.ok(major300);
+  assert.equal(major300.label, undefined);
+  assert.equal(ticks310[ticks310.length - 1].label, '310');
+});
+
 test('computeOilNeedleGeometry creates valid 3D faceted blade and hover shadow without NaN', () => {
   const geom = computeOilNeedleGeometry(OIL_DIAL_CX, OIL_DIAL_CY, 270);
   // At 270 deg (12 o'clock), tip x equals CX and tip y is above CY

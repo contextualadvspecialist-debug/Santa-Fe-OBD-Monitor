@@ -485,11 +485,6 @@ export const AtfTemperatureCard = memo(function AtfTemperatureCard({
                   <svg
                     viewBox="0 0 12 6"
                     className="absolute top-0 left-1/2 h-[6px] w-[12px] -translate-x-1/2"
-                    style={{
-                      filter: glowEnabled
-                        ? `drop-shadow(0 1px 3px color-mix(in srgb, ${liveColor} 72%, transparent))`
-                        : 'drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.35))',
-                    }}
                   >
                     <polygon points="1,0 11,0 6,5.8" fill={liveColor} />
                     <polygon

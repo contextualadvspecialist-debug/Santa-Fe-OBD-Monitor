@@ -84,8 +84,7 @@ export function GearIndicator({
                   width: isReverse ? '100%' : `min(100%, calc(${activeCenterCalc} + 14px))`,
                   background: isReverse
                     ? `radial-gradient(ellipse 75% 90% at 50% 100%, color-mix(in srgb, ${tone.colorVar} 20%, transparent) 0%, transparent 100%)`
-                    : `radial-gradient(ellipse 64% 96% at 88% 100%, color-mix(in srgb, ${tone.colorVar} 28%, transparent) 0%, color-mix(in srgb, ${tone.colorVar} 9%, transparent) 58%, transparent 100%)`,
-                  filter: 'blur(4px)',
+                    : `radial-gradient(ellipse 68% 100% at 88% 100%, color-mix(in srgb, ${tone.colorVar} 26%, transparent) 0%, color-mix(in srgb, ${tone.colorVar} 9%, transparent) 58%, transparent 100%)`,
                 }}
                 aria-hidden="true"
               />

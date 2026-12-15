@@ -5,7 +5,6 @@ export type NavTabId =
   | 'transmission'
   | 'hours'
   | 'battery'
-  | 'dtc'
   | 'settings';
 
 export type GearSelector = 'P' | 'R' | 'N' | 'D';
@@ -19,7 +18,7 @@ export type EcuConnectionStatus =
   | 'connected'
   | 'error';
 
-export type EcuTransportType = 'serial' | 'bluetooth' | 'websocket' | 'bridge';
+export type EcuTransportType = 'serial' | 'bridge';
 
 export interface EcuConnectionState {
   status: EcuConnectionStatus;
@@ -31,7 +30,7 @@ export interface EcuConnectionState {
 }
 
 export type ThemeMode = 'dark' | 'light' | 'auto';
-export type BuiltInTelemetryFontId = 'helios' | 'tt-fors' | 'tt-commons';
+export type BuiltInTelemetryFontId = 'helios' | 'tt-fors' | 'tt-commons' | 'ds-digital';
 export type TelemetryFontId = BuiltInTelemetryFontId | `custom-${string}`;
 
 export interface CustomTelemetryFont {
@@ -53,7 +52,15 @@ export type TempStyleId =
   | 'corridor-hud'
   | 'column-trend';
 export type FullscreenVariantId = 'dual-dials';
-export type AccentTheme = 'cyan' | 'amber' | 'emerald' | 'ice';
+export type AccentTheme =
+  | 'cyan'
+  | 'amber'
+  | 'emerald'
+  | 'ice'
+  | 'titanium'
+  | 'teal'
+  | 'amethyst'
+  | 'copper';
 export type ScalePreset = 'compact' | 'standard' | 'large';
 export type FrameMode = 'bezel' | 'fullscreen';
 export type ContrastMode = 'standard' | 'high';
@@ -106,7 +113,7 @@ export interface OilChangeRecord {
 
 export interface EngineHoursState {
   currentHours: number;
-  limitHours: 200 | 250 | 300;
+  limitHours: number;
   intervalStartDate: string;
   journal: OilChangeRecord[];
   /** Accumulated totals across the entire current oil-change interval */
@@ -114,25 +121,6 @@ export interface EngineHoursState {
   intervalColdHours?: number;
   intervalIdleHours?: number;
   intervalRunningHours?: number;
-}
-
-export interface DtcCode {
-  code: string;
-  ecu: '7E0 · ДВС' | '7E1 · АКПП';
-  mode: 'Mode 03' | 'Mode 07';
-  title: string;
-  description: string;
-  severity: 'warning' | 'critical';
-}
-
-export interface ChannelPollResult {
-  id: string;
-  ecu: string;
-  mode: string;
-  label: string;
-  status: 'idle' | 'polling' | 'ok' | 'fault';
-  latencyMs?: number;
-  foundCount: number;
 }
 
 export interface DashboardSettings {

@@ -9,13 +9,12 @@ interface NavItem {
 }
 
 const PRIMARY_ITEMS: NavItem[] = [
-  { id: 'custom', label: 'Дашборд', shortLabel: 'Дашборд' },
-  { id: 'home', label: 'Главная', shortLabel: 'Главная' },
+  { id: 'custom', label: 'Главная', shortLabel: 'Главная' },
+  { id: 'home', label: 'Дашборд', shortLabel: 'Дашборд' },
   { id: 'engine', label: 'Двигатель', shortLabel: 'ДВС' },
   { id: 'transmission', label: 'АКПП', shortLabel: 'АКПП' },
   { id: 'hours', label: 'Моточасы', shortLabel: 'Часы' },
   { id: 'battery', label: 'АКБ', shortLabel: 'АКБ' },
-  { id: 'dtc', label: 'Ошибки', shortLabel: 'DTC' },
 ];
 
 const SETTINGS_ITEM: NavItem = {
@@ -27,7 +26,6 @@ const SETTINGS_ITEM: NavItem = {
 interface SidebarProps {
   activeTab: NavTabId;
   onSelect: (tab: NavTabId) => void;
-  dtcCount: number;
   iconStyle: IconStyleId;
   tabAlerts?: Partial<Record<NavTabId, CardAlertLevel>>;
 }
@@ -43,7 +41,7 @@ function renderAlertDot(alertLevel: CardAlertLevel, className: string) {
       {isCrit && (
         <span
           aria-hidden="true"
-          className="absolute inset-0 animate-ping rounded-full opacity-75"
+          className="absolute -inset-[3px] rounded-full opacity-30"
           style={{ backgroundColor: dotColor }}
         />
       )}
@@ -62,7 +60,6 @@ function renderAlertDot(alertLevel: CardAlertLevel, className: string) {
 export const Sidebar = memo(function Sidebar({
   activeTab,
   onSelect,
-  dtcCount,
   iconStyle,
   tabAlerts = {},
 }: SidebarProps) {
@@ -73,7 +70,6 @@ export const Sidebar = memo(function Sidebar({
   const renderDesktopButton = (item: NavItem) => {
     const isActive = activeTab === item.id;
     const alertLevel = tabAlerts[item.id];
-    const showDtcBadge = item.id === 'dtc' && dtcCount > 0;
 
     let buttonClass =
       'group relative flex w-full shrink-0 flex-col items-center justify-center text-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ';
@@ -193,31 +189,7 @@ export const Sidebar = memo(function Sidebar({
           {item.label}
         </span>
 
-        {showDtcBadge && (
-          <span
-            className="font-telemetry tabular-nums absolute top-1 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold"
-            style={{
-              backgroundColor:
-                alertLevel === 'critical'
-                  ? 'var(--status-crit-badge-bg)'
-                  : 'var(--status-warn-badge-bg)',
-              color:
-                alertLevel === 'critical'
-                  ? 'var(--status-crit-badge-text)'
-                  : 'var(--status-warn-badge-text)',
-              border: `1px solid ${
-                alertLevel === 'critical'
-                  ? 'var(--status-crit-badge-border)'
-                  : 'var(--status-warn-badge-border)'
-              }`,
-            }}
-            aria-label={`Найдено ошибок: ${dtcCount}`}
-          >
-            {dtcCount}
-          </span>
-        )}
-
-        {!showDtcBadge && alertLevel && renderAlertDot(alertLevel, 'top-1.5 right-2')}
+        {alertLevel && renderAlertDot(alertLevel, 'top-1.5 right-2')}
       </button>
     );
   };

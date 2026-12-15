@@ -22,6 +22,7 @@ function useSmoothRpm(targetRpm: number): number {
   const [displayRpm, setDisplayRpm] = useState(targetRpm);
   const currentRef = useRef(targetRpm);
   const targetRef = useRef(targetRpm);
+  const lastPublishRef = useRef(0);
 
   useEffect(() => {
     targetRef.current = targetRpm;
@@ -52,7 +53,10 @@ function useSmoothRpm(targetRpm: number): number {
       // Responsive exponential damping like an OEM digital stepper needle
       const factor = 1 - Math.exp(-dt / 120);
       currentRef.current += diff * factor;
-      setDisplayRpm(currentRef.current);
+      if (now - lastPublishRef.current >= 32) {
+        lastPublishRef.current = now;
+        setDisplayRpm(currentRef.current);
+      }
       rafId = window.requestAnimationFrame(step);
     };
 
@@ -159,8 +163,7 @@ export function RpmTachometer({
                 className="pointer-events-none absolute bottom-0 left-0 z-0 h-[34px] transition-[width] duration-150"
                 style={{
                   width: `${Math.min(100, pct + 2)}%`,
-                  background: `radial-gradient(ellipse 62% 95% at 92% 100%, color-mix(in srgb, ${currentZoneColor} 24%, transparent) 0%, color-mix(in srgb, ${currentZoneColor} 8%, transparent) 55%, transparent 100%)`,
-                  filter: 'blur(4px)',
+                  background: `radial-gradient(ellipse 66% 100% at 92% 100%, color-mix(in srgb, ${currentZoneColor} 22%, transparent) 0%, color-mix(in srgb, ${currentZoneColor} 8%, transparent) 55%, transparent 100%)`,
                 }}
                 aria-hidden="true"
               />
@@ -309,15 +312,21 @@ export function RpmTachometer({
                 }}
               />
               {/* Active illuminated fiber-optic trace along baseline */}
+              {/* Container width tracks RPM; the inner layer keeps the full-scale gradient width so zone colours stay pinned to 75% / 82.5% (no clip-path compositing). */}
               <div
-                className="h-full w-full rounded-full"
-                style={{
-                  clipPath: `inset(0 ${100 - pct}% 0 0)`,
-                  background:
-                    'linear-gradient(90deg, color-mix(in srgb, var(--accent) 45%, transparent) 0%, var(--accent) 75%, var(--status-warn) 75.5%, var(--status-warn) 82.5%, var(--status-crit) 83%, var(--status-crit) 100%)',
-                  boxShadow: glow ? `0 0 6px ${currentZoneColor}` : 'none',
-                }}
-              />
+                className="h-full overflow-hidden rounded-l-full"
+                style={{ width: `${pct}%` }}
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${10000 / Math.max(pct, 0.01)}%`,
+                    background:
+                      'linear-gradient(90deg, color-mix(in srgb, var(--accent) 45%, transparent) 0%, var(--accent) 75%, var(--status-warn) 75.5%, var(--status-warn) 82.5%, var(--status-crit) 83%, var(--status-crit) 100%)',
+                    boxShadow: glow ? `0 0 6px ${currentZoneColor}` : 'none',
+                  }}
+                />
+              </div>
             </div>
 
             {/* Crisp optical pointer bead anchored directly on the baseline rail */}

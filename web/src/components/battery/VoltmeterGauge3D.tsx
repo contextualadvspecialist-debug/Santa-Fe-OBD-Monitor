@@ -184,8 +184,6 @@ export const VoltmeterGauge3D = memo(
           needleSaddleGrad: `${uid}-needleSaddleGrad`,
           glassReflect: `${uid}-glassReflect`,
           glassRimBot: `${uid}-glassRimBot`,
-          glowOptic: `${uid}-glowOptic`,
-          ambientGlowSoft: `${uid}-ambientGlowSoft`,
         }),
         [uid],
       );
@@ -233,155 +231,157 @@ export const VoltmeterGauge3D = memo(
   const numLitCacheRef = useRef<number[]>(
     STATIC_SCALE.nums.map(() => -1),
   );
-  const lastAccentRef = useRef<string>('');
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      renderFrame({
-        voltage,
-        accentVar,
-        bladeLightColor,
-        displayText,
-        valueFillVar,
-        showValueGlow: frameValueGlow,
-      }) {
-        const hasValue = voltage !== null && Number.isFinite(voltage);
-        const deg = hasValue ? voltageToDeg(voltage) : START_DEG;
-        const rot = `rotate(${deg.toFixed(2)} 140 140)`;
+      const lastDegRef = useRef<number>(Number.NaN);
+      const lastTrailAccentRef = useRef<string>('');
 
-        if (needleGroupRef.current) {
-          needleGroupRef.current.setAttribute('transform', rot);
-          needleGroupRef.current.setAttribute('opacity', hasValue ? '1' : '0.35');
-        }
-        if (needleShadowRef.current) {
-          needleShadowRef.current.setAttribute('transform', rot);
-          needleShadowRef.current.setAttribute('opacity', hasValue ? '1' : '0.35');
-        }
-        if (needleAuraRef.current) {
-          needleAuraRef.current.setAttribute('stroke', accentVar);
-          needleAuraRef.current.setAttribute(
-            'opacity',
-            hasValue && glowEnabled ? '0.24' : '0',
-          );
-        }
-        if (needleBladeLRef.current) {
-          needleBladeLRef.current.setAttribute('fill', bladeLightColor);
-        }
-        if (needleBladeRRef.current) {
-          needleBladeRRef.current.setAttribute('fill', accentVar);
-        }
-        if (emitterGlowRef.current) {
-          emitterGlowRef.current.setAttribute('fill', accentVar);
-          emitterGlowRef.current.setAttribute('opacity', hasValue ? '1' : '0.25');
-        }
-        if (coreRingRef.current) {
-          coreRingRef.current.setAttribute('stroke', accentVar);
-          coreRingRef.current.setAttribute('opacity', hasValue ? '0.44' : '0.16');
-        }
-        if (valTextRef.current) {
-          if (valTextRef.current.textContent !== displayText) {
-            valTextRef.current.textContent = displayText;
-          }
-          valTextRef.current.setAttribute('fill', valueFillVar);
-          const useGlow =
-            glowEnabled &&
-            (frameValueGlow !== undefined ? frameValueGlow : showValueGlow);
-          if (useGlow && hasValue) {
-            valTextRef.current.setAttribute('filter', `url(#${ids.glowOptic})`);
-          } else {
-            valTextRef.current.removeAttribute('filter');
-          }
-        }
-        if (unitTextRef.current) {
-          unitTextRef.current.setAttribute('opacity', hasValue ? '1' : '0');
-        }
+      useImperativeHandle(
+        ref,
+        () => ({
+          renderFrame({
+            voltage,
+            accentVar,
+            bladeLightColor,
+            displayText,
+            valueFillVar,
+            showValueGlow: frameValueGlow,
+          }) {
+            const hasValue = voltage !== null && Number.isFinite(voltage);
+            const rawDeg = hasValue ? voltageToDeg(voltage) : START_DEG;
+            const deg = Math.round(rawDeg * 4) / 4;
+            const rot = `rotate(${deg.toFixed(2)} 140 140)`;
 
-        // Update silky tapered optical trail behind needle
-        const span = hasValue ? Math.min(54, Math.max(0, deg - START_DEG)) : 0;
-        for (let k = 0; k < TRAIL_SLICE_COUNT; k++) {
-          const p = trailRefs.current[k];
-          if (!p) continue;
-          if (span < 0.8) {
-            if (p.getAttribute('d') !== '') p.setAttribute('d', '');
-            continue;
-          }
-          const t0 = k / TRAIL_SLICE_COUNT;
-          const t1 = (k + 1) / TRAIL_SLICE_COUNT;
-          const a0 = deg - span * (1 - t0);
-          const a1 =
-            deg - span * (1 - t1) + (k < TRAIL_SLICE_COUNT - 1 ? 0.5 : 0);
-          const intensity = Math.pow(t1, 2.1);
-          p.setAttribute(
-            'd',
-            describeArc(140, 140, 91, a0, Math.min(deg, a1)),
-          );
-          p.setAttribute('stroke', accentVar);
-          p.setAttribute('stroke-width', (4.5 + t1 * 12).toFixed(1));
-          p.setAttribute(
-            'stroke-opacity',
-            ((glowEnabled ? 0.025 : 0.018) + intensity * (glowEnabled ? 0.24 : 0.16)).toFixed(3),
-          );
-        }
-
-        // Dynamic proximity lighting for ticks & numbers
-        const accentChanged = lastAccentRef.current !== accentVar;
-        lastAccentRef.current = accentVar;
-
-        for (let i = 0; i < STATIC_SCALE.ticks.length; i++) {
-          const el = tickRefs.current[i];
-          if (!el) continue;
-          const spec = STATIC_SCALE.ticks[i];
-          const dist = Math.abs(deg - spec.deg);
-          const lit =
-            hasValue && dist < 22
-              ? Math.round((1 - dist / 22) * 10) / 10
-              : 0;
-          if (lit !== tickLitCacheRef.current[i] || (accentChanged && lit > 0)) {
-            tickLitCacheRef.current[i] = lit;
-            if (lit > 0.55) {
-              el.setAttribute('stroke', 'var(--bat-tick-lit)');
-              el.setAttribute('opacity', '1');
-            } else if (lit > 0) {
-              el.setAttribute('stroke', accentVar);
-              el.setAttribute('opacity', (0.55 + lit * 0.45).toFixed(2));
-            } else {
-              el.setAttribute(
-                'stroke',
-                spec.isMajor ? 'var(--bat-tick-major)' : 'var(--bat-tick-minor)',
+            if (needleGroupRef.current) {
+              needleGroupRef.current.setAttribute('transform', rot);
+              needleGroupRef.current.setAttribute('opacity', hasValue ? '1' : '0.35');
+            }
+            if (needleShadowRef.current) {
+              needleShadowRef.current.setAttribute('transform', rot);
+              needleShadowRef.current.setAttribute('opacity', hasValue ? '1' : '0.35');
+            }
+            if (needleAuraRef.current) {
+              needleAuraRef.current.setAttribute('stroke', accentVar);
+              needleAuraRef.current.setAttribute(
+                'opacity',
+                hasValue && glowEnabled ? '0.24' : '0',
               );
-              el.removeAttribute('opacity');
             }
-          }
-        }
+            if (needleBladeLRef.current) {
+              needleBladeLRef.current.setAttribute('fill', bladeLightColor);
+            }
+            if (needleBladeRRef.current) {
+              needleBladeRRef.current.setAttribute('fill', accentVar);
+            }
+            if (emitterGlowRef.current) {
+              emitterGlowRef.current.setAttribute('fill', accentVar);
+              emitterGlowRef.current.setAttribute('opacity', hasValue ? '1' : '0.25');
+            }
+            if (coreRingRef.current) {
+              coreRingRef.current.setAttribute('stroke', accentVar);
+              coreRingRef.current.setAttribute('opacity', hasValue ? '0.44' : '0.16');
+            }
+            if (valTextRef.current) {
+              if (valTextRef.current.textContent !== displayText) {
+                valTextRef.current.textContent = displayText;
+              }
+              valTextRef.current.setAttribute('fill', valueFillVar);
+            }
+            if (unitTextRef.current) {
+              unitTextRef.current.setAttribute('opacity', hasValue ? '1' : '0');
+            }
+            void frameValueGlow;
+            void showValueGlow;
 
-        for (let i = 0; i < STATIC_SCALE.nums.length; i++) {
-          const el = numRefs.current[i];
-          if (!el) continue;
-          const spec = STATIC_SCALE.nums[i];
-          const dist = Math.abs(deg - spec.deg);
-          const lit =
-            hasValue && dist < 34
-              ? Math.round((1 - dist / 34) * 10) / 10
-              : 0;
-          if (lit !== numLitCacheRef.current[i] || (accentChanged && lit > 0)) {
-            numLitCacheRef.current[i] = lit;
-            if (lit > 0.45) {
-              el.setAttribute('fill', 'var(--bat-dial-num-lit)');
-              el.setAttribute('font-weight', '700');
-            } else if (lit > 0) {
-              el.setAttribute('fill', accentVar);
-              el.setAttribute('font-weight', '600');
-            } else {
-              el.setAttribute('fill', 'var(--bat-dial-num)');
-              el.setAttribute('font-weight', '600');
+            const degChanged = lastDegRef.current !== deg;
+            const accentChanged = lastTrailAccentRef.current !== accentVar;
+            if (!degChanged && !accentChanged) {
+              return;
             }
-          }
-        }
-      },
-    }),
-    [ids.glowOptic, showValueGlow, glowEnabled],
-  );
+            lastDegRef.current = deg;
+            lastTrailAccentRef.current = accentVar;
+
+            // Update silky tapered optical trail behind needle
+            const span = hasValue ? Math.min(54, Math.max(0, deg - START_DEG)) : 0;
+            for (let k = 0; k < TRAIL_SLICE_COUNT; k++) {
+              const p = trailRefs.current[k];
+              if (!p) continue;
+              if (span < 0.8) {
+                if (p.getAttribute('d') !== '') p.setAttribute('d', '');
+                continue;
+              }
+              const t0 = k / TRAIL_SLICE_COUNT;
+              const t1 = (k + 1) / TRAIL_SLICE_COUNT;
+              const a0 = deg - span * (1 - t0);
+              const a1 =
+                deg - span * (1 - t1) + (k < TRAIL_SLICE_COUNT - 1 ? 0.5 : 0);
+              const intensity = Math.pow(t1, 2.1);
+              p.setAttribute(
+                'd',
+                describeArc(140, 140, 91, a0, Math.min(deg, a1)),
+              );
+              p.setAttribute('stroke', accentVar);
+              p.setAttribute('stroke-width', (4.5 + t1 * 12).toFixed(1));
+              p.setAttribute(
+                'stroke-opacity',
+                ((glowEnabled ? 0.025 : 0.018) + intensity * (glowEnabled ? 0.24 : 0.16)).toFixed(3),
+              );
+            }
+
+            // Dynamic proximity lighting for ticks & numbers
+            for (let i = 0; i < STATIC_SCALE.ticks.length; i++) {
+              const el = tickRefs.current[i];
+              if (!el) continue;
+              const spec = STATIC_SCALE.ticks[i];
+              const dist = Math.abs(deg - spec.deg);
+              const lit =
+                hasValue && dist < 22
+                  ? Math.round((1 - dist / 22) * 10) / 10
+                  : 0;
+              if (lit !== tickLitCacheRef.current[i] || (accentChanged && lit > 0)) {
+                tickLitCacheRef.current[i] = lit;
+                if (lit > 0.55) {
+                  el.setAttribute('stroke', 'var(--bat-tick-lit)');
+                  el.setAttribute('opacity', '1');
+                } else if (lit > 0) {
+                  el.setAttribute('stroke', accentVar);
+                  el.setAttribute('opacity', (0.55 + lit * 0.45).toFixed(2));
+                } else {
+                  el.setAttribute(
+                    'stroke',
+                    spec.isMajor ? 'var(--bat-tick-major)' : 'var(--bat-tick-minor)',
+                  );
+                  el.removeAttribute('opacity');
+                }
+              }
+            }
+
+            for (let i = 0; i < STATIC_SCALE.nums.length; i++) {
+              const el = numRefs.current[i];
+              if (!el) continue;
+              const spec = STATIC_SCALE.nums[i];
+              const dist = Math.abs(deg - spec.deg);
+              const lit =
+                hasValue && dist < 34
+                  ? Math.round((1 - dist / 34) * 10) / 10
+                  : 0;
+              if (lit !== numLitCacheRef.current[i] || (accentChanged && lit > 0)) {
+                numLitCacheRef.current[i] = lit;
+                if (lit > 0.45) {
+                  el.setAttribute('fill', 'var(--bat-dial-num-lit)');
+                  el.setAttribute('font-weight', '700');
+                } else if (lit > 0) {
+                  el.setAttribute('fill', accentVar);
+                  el.setAttribute('font-weight', '600');
+                } else {
+                  el.setAttribute('fill', 'var(--bat-dial-num)');
+                  el.setAttribute('font-weight', '600');
+                }
+              }
+            }
+          },
+        }),
+        [showValueGlow, glowEnabled],
+      );
 
   const initialHasValue = initialDisplayText !== '—';
 
@@ -480,34 +480,7 @@ export const VoltmeterGauge3D = memo(
             <stop offset="100%" stopColor="var(--bat-glass-rim)" />
           </linearGradient>
 
-          {/* Lightweight Optical Filters (only mounted when glowEnabled, never on animated layers) */}
-          {glowEnabled && (
-            <>
-              <filter
-                id={ids.glowOptic}
-                x="-30%"
-                y="-30%"
-                width="160%"
-                height="160%"
-              >
-                <feGaussianBlur stdDeviation="2.0" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-              <filter
-                id={ids.ambientGlowSoft}
-                x="-30%"
-                y="-30%"
-                width="160%"
-                height="160%"
-              >
-                <feGaussianBlur stdDeviation="3.4" />
-              </filter>
-            </>
-          )}
-        </defs>
+</defs>
 
         {/* Outer Recessed Housing Groove */}
         <circle cx="140" cy="140" r="138" fill="var(--bat-outer-groove)" />
@@ -562,15 +535,15 @@ export const VoltmeterGauge3D = memo(
 
         {/* Color Zone Soft Optical Bloom (static only) + Crisp Edge-Lit Arcs */}
         {glowEnabled && (
-          <g fill="none" filter={`url(#${ids.ambientGlowSoft})`}>
+          <g fill="none" strokeLinecap="butt">
             {zonePaths.map((z) =>
               z.glowD ? (
                 <path
                   key={z.key}
                   d={z.glowD}
                   stroke={z.color}
-                  strokeWidth="8"
-                  opacity={z.glow}
+                  strokeWidth="11"
+                  opacity={Number((z.glow * 0.34).toFixed(2))}
                 />
               ) : null,
             )}
@@ -725,6 +698,18 @@ export const VoltmeterGauge3D = memo(
         </g>
 
         {/* Recessed Central Digital Well & Machined Ring */}
+        {glowEnabled && (
+          <circle
+            cx="140"
+            cy="140"
+            r="64.5"
+            fill="none"
+            stroke={initialAccentVar}
+            strokeWidth="5.5"
+            opacity="0.14"
+            pointerEvents="none"
+          />
+        )}
         <circle
           ref={coreRingRef}
           cx="140"
@@ -734,7 +719,6 @@ export const VoltmeterGauge3D = memo(
           stroke={initialAccentVar}
           strokeWidth="2.2"
           opacity="0.44"
-          filter={glowEnabled ? `url(#${ids.glowOptic})` : undefined}
         />
         <circle
           cx="140"
@@ -782,11 +766,6 @@ export const VoltmeterGauge3D = memo(
           fontSize="36"
           fontWeight="700"
           fill={initialValueFillVar}
-          filter={
-            glowEnabled && showValueGlow && initialHasValue
-              ? `url(#${ids.glowOptic})`
-              : undefined
-          }
         >
           {initialDisplayText}
         </text>

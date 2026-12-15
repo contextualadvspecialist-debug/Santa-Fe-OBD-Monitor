@@ -8,6 +8,12 @@ android {
     namespace = "com.northdevstudio.santafeobd"
     compileSdk = 35
 
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(layout.buildDirectory.dir("generated/webAssets"))
+        }
+    }
+
     defaultConfig {
         applicationId = "com.northdevstudio.santafeobd"
         minSdk = 26
@@ -61,6 +67,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
     implementation("androidx.navigation:navigation-compose:2.8.8")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.datastore:datastore-preferences:1.1.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.github.mik3y:usb-serial-for-android:3.8.0")
@@ -69,4 +76,18 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+val syncWebAssets by tasks.registering(Sync::class) {
+    doFirst {
+        require(rootProject.file("web/dist/index.html").isFile) {
+            "web/dist/index.html не найден: сначала выполните npm run build в web/"
+        }
+    }
+    from(rootProject.file("web/dist"))
+    into(layout.buildDirectory.dir("generated/webAssets/www"))
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncWebAssets)
 }

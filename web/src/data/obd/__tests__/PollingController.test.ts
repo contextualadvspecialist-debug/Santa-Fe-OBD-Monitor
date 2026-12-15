@@ -78,6 +78,70 @@ class ScriptedTransport implements ObdTransport {
   }
 }
 
+class ControlledTransport extends ScriptedTransport {
+  public commands: string[] = [];
+  public holdCommand: string | null = null;
+  private releaseHold: (() => void) | null = null;
+  private holdPromise: Promise<void> | null = null;
+
+  hold(command: string): void {
+    this.holdCommand = command;
+    this.holdPromise = new Promise<void>((resolve) => {
+      this.releaseHold = resolve;
+    });
+  }
+
+  release(): void {
+    this.releaseHold?.();
+    this.holdPromise = null;
+    this.holdCommand = null;
+  }
+
+  override async write(command: string): Promise<void> {
+    this.commands.push(command.trim().toUpperCase());
+    await super.write(command);
+  }
+
+  override async readUntilPrompt(): Promise<string> {
+    const cmd = this.commands[this.commands.length - 1];
+    if (cmd === this.holdCommand && this.holdPromise) {
+      await this.holdPromise;
+    }
+    if (cmd === "21A0") {
+      return [
+        "7E9101A61A000000000",
+        "7E92100000000000000",
+        "7E92200007600000898",
+        "7E92300000805150000",
+      ].join("\r") + ">";
+    }
+    return super.readUntilPrompt();
+  }
+}
+
+class GearFaultTransport extends ControlledTransport {
+  public tcuFails = false;
+  public speedKmh = 60;
+
+  override async readUntilPrompt(): Promise<string> {
+    const cmd = this.commands[this.commands.length - 1];
+    if (cmd === "21A0" && this.tcuFails) {
+      return "NO DATA>";
+    }
+    if (cmd === "010C") {
+      const raw = Math.round(this.state.rpm * 4);
+      const hi = ((raw >> 8) & 0xff).toString(16).toUpperCase().padStart(2, "0");
+      const lo = (raw & 0xff).toString(16).toUpperCase().padStart(2, "0");
+      return `7E8 04 41 0C ${hi} ${lo} 00 00 00>`;
+    }
+    if (cmd === "010D") {
+      const hex = Math.round(this.speedKmh).toString(16).toUpperCase().padStart(2, "0");
+      return `7E8 03 41 0D ${hex} 00 00 00 00 00>`;
+    }
+    return super.readUntilPrompt();
+  }
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -205,5 +269,158 @@ describe("PollingController", () => {
 
     controller.stop();
     await Promise.resolve();
+  });
+
+  it("polls TCU 21A0 first and publishes gear before engine PIDs finish", async () => {
+    vi.useFakeTimers();
+    const transport = new ControlledTransport();
+    transport.hold("010C");
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: DEFAULT_TCU_CONFIG,
+    });
+    const seenGears: string[] = [];
+    controller.subscribeTelemetry((state) => {
+      seenGears.push(state.gear);
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(120);
+
+    expect(transport.commands.indexOf("21A0")).toBeGreaterThanOrEqual(0);
+    expect(transport.commands.indexOf("21A0")).toBeLessThan(
+      transport.commands.indexOf("010C"),
+    );
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+    expect(controller.getTelemetrySnapshot().selector).toBe("D");
+    expect(seenGears).toContain("5");
+
+    transport.release();
+    await vi.advanceTimersByTimeAsync(60);
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("holds the last TCU gear through a single failed TCU poll instead of flashing an estimated gear", async () => {
+    vi.useFakeTimers();
+    const transport = new GearFaultTransport();
+    transport.state.rpm = 3000;
+    transport.speedKmh = 60;
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: DEFAULT_TCU_CONFIG,
+    });
+    const seenGears: string[] = [];
+    controller.subscribeTelemetry((state) => {
+      seenGears.push(state.gear);
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+    expect(controller.getTelemetrySnapshot().selector).toBe("D");
+
+    transport.tcuFails = true;
+    const firstGearIndex = seenGears.indexOf("5");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+    const gearsAfterFailure = seenGears.slice(firstGearIndex);
+    expect(gearsAfterFailure.every((gear) => gear === "5")).toBe(true);
+
+    transport.tcuFails = false;
+    await vi.advanceTimersByTimeAsync(120);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("drops the held gear after 5 consecutive failed TCU polls", async () => {
+    vi.useFakeTimers();
+    const transport = new GearFaultTransport();
+    transport.state.rpm = 3000;
+    transport.speedKmh = 60;
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: { ...DEFAULT_TCU_CONFIG, useGearFallback: false },
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+
+    transport.tcuFails = true;
+    // 3 misses, then 4 s backoff between further attempts: still held after a short outage
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+
+    // 5th miss happens after two backoff intervals
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(controller.getTelemetrySnapshot().gear).toBe("—");
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("does not inherit the previous session gear after reconnect", async () => {
+    vi.useFakeTimers();
+    const transport = new GearFaultTransport();
+    transport.state.rpm = 3000;
+    transport.speedKmh = 60;
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: { ...DEFAULT_TCU_CONFIG, useGearFallback: false },
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(controller.getTelemetrySnapshot().gear).toBe("5");
+
+    transport.tcuFails = true;
+    controller.reconnectNow();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(controller.getTelemetrySnapshot().gear).toBe("—");
+
+    controller.stop();
+    await Promise.resolve();
+  });
+
+  it("spreads slow PIDs one per cycle and keeps 21A0 at the head of every cycle", async () => {
+    vi.useFakeTimers();
+    const transport = new ControlledTransport();
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: DEFAULT_TCU_CONFIG,
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(2700);
+    controller.stop();
+    await Promise.resolve();
+
+    const slowCommands = new Set(["0105", "2101", "011F", "0142", "ATRV"]);
+    const cycleStarts = transport.commands
+      .map((cmd, idx) => (cmd === "ATSH 7E1" ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(cycleStarts.length).toBeGreaterThanOrEqual(2);
+
+    for (let i = 0; i < cycleStarts.length - 1; i += 1) {
+      const cycle = transport.commands.slice(cycleStarts[i], cycleStarts[i + 1]);
+      expect(cycle[1]).toBe("21A0");
+      expect(cycle).toContain("010C");
+      expect(cycle).toContain("010D");
+      const slowInCycle = cycle.filter((cmd) => slowCommands.has(cmd));
+      expect(slowInCycle.length).toBeLessThanOrEqual(1);
+    }
   });
 });

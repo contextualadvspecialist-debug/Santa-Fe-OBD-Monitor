@@ -6,8 +6,11 @@ import type {
 import { isValidTelemetryFontId } from './customFonts';
 import {
   DEFAULT_ENGINE_HOURS,
+  DEFAULT_OIL_LIMIT_HOURS,
   DEFAULT_SETTINGS,
   ICON_STYLE_OPTIONS,
+  isValidAccentTheme,
+  isValidOilLimitHours,
 } from './telemetry';
 
 const VALID_ICON_STYLE_IDS = new Set(ICON_STYLE_OPTIONS.map((i) => i.id));
@@ -81,10 +84,9 @@ export function loadEngineHours(): EngineHoursState {
   return {
     ...saved,
     currentHours: nonNegativeFinite(saved.currentHours),
-    limitHours:
-      saved.limitHours === 200 || saved.limitHours === 300
-        ? saved.limitHours
-        : 250,
+    limitHours: isValidOilLimitHours(saved.limitHours)
+      ? saved.limitHours
+      : DEFAULT_OIL_LIMIT_HOURS,
     intervalDistanceKm: nonNegativeFinite(saved.intervalDistanceKm),
     intervalColdHours: nonNegativeFinite(saved.intervalColdHours),
     intervalIdleHours: nonNegativeFinite(saved.intervalIdleHours),
@@ -123,6 +125,9 @@ export function loadSettings(
   }
   if (!VALID_ICON_STYLE_IDS.has(merged.iconStyle)) {
     merged.iconStyle = DEFAULT_SETTINGS.iconStyle;
+  }
+  if (!isValidAccentTheme(merged.accentTheme)) {
+    merged.accentTheme = DEFAULT_SETTINGS.accentTheme;
   }
   merged.tempStyle = 'column-trend';
   merged.fullscreenVariant = 'dual-dials';

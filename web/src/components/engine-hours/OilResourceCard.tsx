@@ -25,7 +25,7 @@ import {
 
 interface OilResourceCardProps {
   currentHours: number;
-  limitHours: 200 | 250 | 300;
+  limitHours: number;
   remainingHours: number;
   percentUsed: number;
   status: StatusInfo;
@@ -125,14 +125,17 @@ export function OilResourceCard({
     [needleGeom.bezelBounceStartDeg, needleGeom.bezelBounceEndDeg],
   );
 
-  // Timeline micro-ticks (every 10 hours)
+  // Timeline micro-ticks (every 10 hours, strictly inside the interval)
   const timelineMicroTicks = useMemo(() => {
-    const count = Math.round(limitHours / 10);
-    return Array.from({ length: count + 1 }, (_, i) => ({
-      index: i,
-      pct: (i / count) * 100,
-      isMajor: (i * 10) % 50 === 0,
-    }));
+    const ticks: Array<{ hours: number; pct: number; isMajor: boolean }> = [];
+    for (let hours = 10; hours < limitHours; hours += 10) {
+      ticks.push({
+        hours,
+        pct: (hours / limitHours) * 100,
+        isMajor: hours % 50 === 0,
+      });
+    }
+    return ticks;
   }, [limitHours]);
 
   // Precomputed static structural arch paths for CNC titanium bezel & recessed lightguide trough
@@ -473,63 +476,12 @@ export function OilResourceCard({
                   <stop offset="100%" stopColor={palette.primary} stopOpacity="0" />
                 </radialGradient>
 
-                {/* Bottom Panoramic Fade-Out Mask (keeps 180° horizon & 0/limit marks 100% crisp) */}
-                <linearGradient id={id('bottom-fade-grad')} x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
-                  <stop offset="93%" stopColor="#ffffff" stopOpacity="1" />
-                  <stop offset="97.5%" stopColor="#ffffff" stopOpacity="0.45" />
-                  <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-                </linearGradient>
-                <mask id={id('panoramic-mask')}>
-                  <rect
-                    x="0"
-                    y="0"
-                    width={OIL_DIAL_VIEW_W}
-                    height={OIL_DIAL_VIEW_H}
-                    fill={`url(#${id('bottom-fade-grad')})`}
-                  />
-                </mask>
-
-                {/* Needle Optical Glow Filter */}
-                <filter id={id('needle-glow')} x="-50%" y="-50%" width="200%" height="200%">
-                  <feGaussianBlur stdDeviation="3.4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-
-                {/* Subtle Real Cast Shadow for Floating 3D Needle */}
-                <filter id={id('needle-shadow')} x="-40%" y="-40%" width="180%" height="180%">
-                  <feGaussianBlur stdDeviation="1.8" />
-                </filter>
-
-                {/* Hero Numeral Subtle Optical Depth */}
-                <filter id={id('hero-depth')} x="-25%" y="-25%" width="150%" height="150%">
-                  <feDropShadow
-                    dx="0"
-                    dy="2"
-                    stdDeviation={isDark ? '2.4' : '1.2'}
-                    floodColor="#000000"
-                    floodOpacity={isDark ? '0.68' : '0.15'}
-                  />
-                  {glowEnabled && isDark && (
-                    <feDropShadow
-                      dx="0"
-                      dy="0"
-                      stdDeviation="5"
-                      floodColor={palette.primary}
-                      floodOpacity="0.22"
-                    />
-                  )}
-                </filter>
-
                 <clipPath id={id('dial-clip')}>
                   <circle cx={OIL_DIAL_CX} cy={OIL_DIAL_CY} r="160.8" />
                 </clipPath>
               </defs>
 
-              <g mask={`url(#${id('panoramic-mask')})`}>
+              <g>
                 {/* 1. Subtle Outer Cockpit Optical Halo Framing Arcs */}
                 <g aria-hidden="true">
                   <path
@@ -596,7 +548,7 @@ export function OilResourceCard({
                   fill={`url(#${id('dial-well')})`}
                 />
 
-                <g clipPath={`url(#${id('dial-clip')})`} aria-hidden="true">
+                <g aria-hidden="true">
                   {LATHE_GROOVE_RADII.map((r, idx) => (
                     <circle
                       key={r}
@@ -610,11 +562,10 @@ export function OilResourceCard({
                     />
                   ))}
                   {/* Diagonal anisotropic brushed sheen */}
-                  <rect
-                    x={OIL_DIAL_CX - 166}
-                    y={OIL_DIAL_CY - 166}
-                    width="332"
-                    height="332"
+                  <circle
+                    cx={OIL_DIAL_CX}
+                    cy={OIL_DIAL_CY}
+                    r="160.8"
                     fill={`url(#${id('dial-sheen')})`}
                     transform={`rotate(-28 ${OIL_DIAL_CX} ${OIL_DIAL_CY})`}
                   />
@@ -777,7 +728,6 @@ export function OilResourceCard({
                       strokeWidth="4.2"
                       strokeLinecap="round"
                       opacity={isDark ? 0.82 : 0.52}
-                      filter={glowEnabled ? `url(#${id('needle-glow')})` : undefined}
                     />
                   )}
 
@@ -914,7 +864,6 @@ export function OilResourceCard({
                               fontWeight="700"
                               fill={palette.primary}
                               opacity={(proximity * 0.45).toFixed(2)}
-                              filter={`url(#${id('needle-glow')})`}
                             >
                               {tick.label}
                             </text>
@@ -1059,11 +1008,10 @@ export function OilResourceCard({
                   <polygon
                     points={needleGeom.shadowBladePoints}
                     fill={isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(15, 23, 42, 0.26)'}
-                    filter={`url(#${id('needle-shadow')})`}
                   />
 
                   {/* Optical needle blade & glowing spine */}
-                  <g filter={glowEnabled ? `url(#${id('needle-glow')})` : undefined}>
+                  <g>
                     {/* Soft bloom silhouette */}
                     {glowEnabled && isDark && (
                       <polygon
@@ -1173,7 +1121,6 @@ export function OilResourceCard({
                 fontWeight="700"
                 letterSpacing="-0.025em"
                 fill={isDark ? '#f4f9ff' : '#0f172a'}
-                filter={`url(#${id('hero-depth')})`}
               >
                 {currentHours.toFixed(1)}
               </text>
@@ -1428,10 +1375,8 @@ export function OilResourceCard({
                   className="pointer-events-none absolute inset-0 z-[8]"
                   aria-hidden="true"
                 >
-                  {timelineMicroTicks
-                    .filter((t) => t.pct > 0 && t.pct < 100)
-                    .map((tick) => {
-                      const tickHours = tick.index * 10;
+                  {timelineMicroTicks.map((tick) => {
+                      const tickHours = tick.hours;
                       const tickColor =
                         tickHours >= limitHours - 25
                           ? 'var(--status-crit)'
@@ -1443,7 +1388,7 @@ export function OilResourceCard({
 
                       return (
                         <div
-                          key={tick.index}
+                          key={tick.hours}
                           className="absolute inset-y-0 -translate-x-1/2"
                           style={{ left: `${tick.pct}%` }}
                         >
@@ -1494,11 +1439,6 @@ export function OilResourceCard({
                   <svg
                     viewBox="0 0 12 6"
                     className="absolute top-0 left-1/2 h-[5.5px] w-[11px] -translate-x-1/2"
-                    style={{
-                      filter: glowEnabled
-                        ? `drop-shadow(0 1px 2.5px color-mix(in srgb, ${palette.primary} 75%, transparent))`
-                        : 'drop-shadow(0 1px 1px rgba(15, 23, 42, 0.35))',
-                    }}
                   >
                     <polygon points="1,0 11,0 6,5.8" fill={palette.primary} />
                     <polygon

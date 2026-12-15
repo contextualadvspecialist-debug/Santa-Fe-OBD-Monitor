@@ -37,6 +37,7 @@ function useQuadSpringNumbers(
   const targetsRef = useRef<QuadValues>([t0, t1, t2, t3]);
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number | null>(null);
+  const lastPublishRef = useRef(0);
 
   const [display, setDisplay] = useState<QuadValues>(() =>
     reduced ? [t0, t1, t2, t3] : initialStart,
@@ -103,7 +104,10 @@ function useQuadSpringNumbers(
         if (!settled) allSettled = false;
       }
 
-      setDisplay(nextVals);
+      if (allSettled || ts - lastPublishRef.current >= 32) {
+        lastPublishRef.current = ts;
+        setDisplay(nextVals);
+      }
 
       if (allSettled) {
         rafRef.current = null;
@@ -332,11 +336,6 @@ function HorizontalOpticalMeter({
           <svg
             viewBox="0 0 12 6"
             className="absolute top-0 left-1/2 h-[5px] w-[10px] -translate-x-1/2"
-            style={{
-              filter: glowEnabled
-                ? `drop-shadow(0 1px 2.5px color-mix(in srgb, ${liveColor} 72%, transparent))`
-                : 'drop-shadow(0 1px 1px rgba(15, 23, 42, 0.35))',
-            }}
           >
             <polygon points="1,0 11,0 6,5.8" fill={liveColor} />
             <polygon

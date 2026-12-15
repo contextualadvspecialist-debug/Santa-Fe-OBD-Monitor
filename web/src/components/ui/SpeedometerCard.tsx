@@ -31,6 +31,7 @@ function useSmoothSpeed(targetSpeed: number): number {
   const targetRef = useRef(safeTarget);
   const rafRef = useRef<number | null>(null);
   const lastTimeRef = useRef<number | null>(null);
+  const lastPublishRef = useRef(0);
 
   useEffect(() => {
     targetRef.current = safeTarget;
@@ -69,7 +70,10 @@ function useSmoothSpeed(targetSpeed: number): number {
       }
       const alpha = 1 - Math.exp(-SPEED_SMOOTH_LAMBDA * dt);
       currentRef.current += diff * alpha;
-      setSmoothSpeed(currentRef.current);
+      if (now - lastPublishRef.current >= 32) {
+        lastPublishRef.current = now;
+        setSmoothSpeed(currentRef.current);
+      }
       rafRef.current = window.requestAnimationFrame(step);
     };
 
@@ -316,11 +320,6 @@ export function SpeedometerCard({
           <svg
             viewBox="0 0 16 9"
             className="absolute top-0 left-1/2 h-[9px] w-[16px] -translate-x-1/2"
-            style={{
-              filter: glow
-                ? `drop-shadow(0 1px 4px color-mix(in srgb, ${activeColor} 70%, transparent))`
-                : 'drop-shadow(0 1px 2px rgba(15, 23, 42, 0.35))',
-            }}
           >
             <polygon points="1,0 15,0 8,8.5" fill={activeColor} />
             <polygon points="3.5,0 12.5,0 8,5.8" fill="#ffffff" fillOpacity="0.45" />

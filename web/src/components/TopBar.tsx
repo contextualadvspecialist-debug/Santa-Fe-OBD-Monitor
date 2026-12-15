@@ -13,7 +13,6 @@ const TT_FORS_CSS_FAMILY =
 
 interface TopBarProps {
   settings: DashboardSettings;
-  dateLabel: string;
   timeLabel: string;
   ecuStatus: EcuConnectionStatus;
   ecuMenuOpen: boolean;
@@ -31,7 +30,6 @@ const ECU_STATUS_LABEL: Record<EcuConnectionStatus, string> = {
 
 export const TopBar = memo(function TopBar({
   settings,
-  dateLabel,
   timeLabel,
   ecuStatus,
   ecuMenuOpen,
@@ -110,7 +108,7 @@ export const TopBar = memo(function TopBar({
             >
               {primaryAlert.severity === 'critical' && (
                 <span
-                  className="absolute inset-0 animate-ping rounded-full opacity-75"
+                  className="absolute -inset-[3px] rounded-full opacity-30"
                   style={{ backgroundColor: 'var(--status-crit)' }}
                 />
               )}
@@ -135,12 +133,6 @@ export const TopBar = memo(function TopBar({
         )}
 
         <div className="flex items-baseline gap-2.5 sm:gap-3">
-          <span
-            className="hidden font-telemetry text-[12px] font-medium text-[var(--text-secondary)] md:inline"
-            style={customFontFallbackStyle}
-          >
-            {dateLabel}
-          </span>
           <span
             className="font-telemetry tabular-nums text-[32px] font-bold leading-none tracking-tight text-[var(--text-primary)] sm:text-[42px]"
             style={customFontFallbackStyle}
@@ -193,13 +185,10 @@ export const TopBar = memo(function TopBar({
           >
             {(isConnected || isConnecting) && (
               <span
-                className={`absolute inset-0 rounded-full opacity-45 ${
-                  isConnecting ? 'animate-ping' : ''
-                }`}
+                className="absolute -inset-[3px] rounded-full"
                 style={{
                   backgroundColor: dotColor,
-                  transform: 'scale(1.85)',
-                  filter: 'blur(1.5px)',
+                  opacity: isConnecting ? 0.32 : 0.22,
                 }}
               />
             )}

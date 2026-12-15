@@ -4,7 +4,11 @@ import type {
   EngineHoursState,
   TelemetryData,
 } from '../types/dashboard';
-import { getOilResourceStats } from '../utils/telemetry';
+import {
+  DEFAULT_OIL_LIMIT_HOURS,
+  getOilResourceStats,
+  isValidOilLimitHours,
+} from '../utils/telemetry';
 import { IntervalControlCard } from './engine-hours/IntervalControlCard';
 import { OilJournalModal } from './engine-hours/OilJournalModal';
 import { OilResourceCard } from './engine-hours/OilResourceCard';
@@ -16,7 +20,6 @@ interface EngineHoursScreenProps {
   telemetry: TelemetryData;
   engineHours: EngineHoursState;
   settings: DashboardSettings;
-  onChangeLimit: (limit: 200 | 250 | 300) => void;
   onAdjustHours: (delta: number) => void;
   onResetOilChange: () => void;
   onImportState: (next: EngineHoursState) => void;
@@ -26,7 +29,6 @@ export function EngineHoursScreen({
   telemetry,
   engineHours,
   settings,
-  onChangeLimit,
   onAdjustHours,
   onResetOilChange,
   onImportState,
@@ -64,13 +66,6 @@ export function EngineHoursScreen({
   );
   const pid = (code: string) => (settings.showPidCodes ? `(${code})` : '');
 
-  const handleLimitChange = (limit: 200 | 250 | 300) => {
-    if (limit !== engineHours.limitHours) {
-      setPulseKey((prev) => prev + 1);
-    }
-    onChangeLimit(limit);
-  };
-
   const handleReset = () => {
     setPulseKey((prev) => prev + 1);
     onResetOilChange();
@@ -104,10 +99,9 @@ export function EngineHoursScreen({
         }
         onImportState({
           currentHours: Math.max(0, parsed.currentHours),
-          limitHours:
-            parsed.limitHours === 200 || parsed.limitHours === 300
-              ? parsed.limitHours
-              : 250,
+          limitHours: isValidOilLimitHours(parsed.limitHours)
+            ? parsed.limitHours
+            : DEFAULT_OIL_LIMIT_HOURS,
           intervalStartDate: parsed.intervalStartDate || engineHours.intervalStartDate,
           journal: parsed.journal,
           intervalDistanceKm:
@@ -173,8 +167,6 @@ export function EngineHoursScreen({
           journalCount={engineHours.journal.length}
           ioNotice={ioNotice}
           isDark={isDark}
-          glowEnabled={settings.rpmGlow}
-          onChangeLimit={handleLimitChange}
           onAdjustHours={onAdjustHours}
           onResetOilChange={handleReset}
           onOpenJournal={() => setJournalOpen(true)}

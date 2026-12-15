@@ -111,7 +111,7 @@ const LIGHT_SPECTRUM_STOPS = [
 
 export function classifyOilScaleZone(
   hours: number,
-  limitHours: 200 | 250 | 300,
+  limitHours: number,
 ): OilScaleZone {
   if (hours >= limitHours - 25) return 'critical';
   if (hours >= limitHours - 50) return 'warning';
@@ -123,7 +123,7 @@ export function classifyOilScaleZone(
  * Supports smooth fractional leading-edge illumination and head-to-tail luminous falloff.
  */
 export function buildOilDialSegments(
-  limitHours: 200 | 250 | 300,
+  limitHours: number,
   smoothedRatio: number,
   isDark: boolean,
   segmentCount = 30,
@@ -197,21 +197,40 @@ export function buildOilDialSegments(
 /**
  * Builds precision laser-etched dial ticks (5h micro, 10h minor, 50h major with calibrated labels).
  */
-export function buildOilDialTicks(limitHours: 200 | 250 | 300): OilDialTick[] {
+export function buildOilDialTicks(limitHours: number): OilDialTick[] {
   const step = 5;
-  const total = Math.round(limitHours / step);
   const sweep = OIL_ARC_END_DEG - OIL_ARC_START_DEG;
   const ticks: OilDialTick[] = [];
 
-  for (let i = 0; i <= total; i++) {
-    const hours = i * step;
+  const pushTick = (
+    hours: number,
+    kind: OilDialTick['kind'],
+    label?: string,
+  ) => {
     const deg = OIL_ARC_START_DEG + (hours / limitHours) * sweep;
+    ticks.push({
+      hours,
+      deg,
+      kind,
+      zone: classifyOilScaleZone(hours, limitHours),
+      label,
+    });
+  };
+
+  for (let hours = 0; hours <= limitHours - step; hours += step) {
     const kind: OilDialTick['kind'] =
       hours % 50 === 0 ? 'major' : hours % 10 === 0 ? 'minor' : 'micro';
-    const zone = classifyOilScaleZone(hours, limitHours);
-    const label = kind === 'major' ? String(hours) : undefined;
-    ticks.push({ hours, deg, kind, zone, label });
+    const suppressLabel =
+      kind === 'major' && limitHours - hours < 25;
+    pushTick(
+      hours,
+      kind,
+      kind === 'major' && !suppressLabel ? String(hours) : undefined,
+    );
   }
+
+  // Always end exactly at the configured limit, even if it is not a multiple of 5h.
+  pushTick(limitHours, 'major', String(limitHours));
 
   return ticks;
 }

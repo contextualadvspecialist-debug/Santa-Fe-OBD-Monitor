@@ -1,4 +1,14 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  memo,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import type {
   DashboardSettings,
   EngineHoursState,
@@ -13,7 +23,6 @@ import {
   NEEDLE_SPRING_CONFIG,
   THERMAL_SPRING_CONFIG,
   WELCOME_CEREMONY_DURATION_MS,
-  buildTrailArcSegments,
   clamp01,
   computeDualDialsMood,
   computeScaleProximity,
@@ -101,13 +110,177 @@ function shouldSkipWelcomeCeremony(): boolean {
   return false;
 }
 
-interface SmoothedVisualState {
-  speedRatio: number;
-  rpmRatio: number;
-  loadPct: number;
-  coolantTempC: number;
-  atfTempC: number;
-  ceremonyElapsedMs: number;
+const TRAIL_INDICES = Array.from({ length: 10 }, (_, i) => i);
+const TRAIL_SEG_OPACITY = TRAIL_INDICES.map((i) => {
+  const t = (i + 1) / 10;
+  return Number((t * t * 0.92).toFixed(3));
+});
+const TRAIL_WIDTH_FACTOR = TRAIL_INDICES.map((i) => {
+  const t = (i + 1) / 10;
+  return Number((0.42 + t * 0.58).toFixed(3));
+});
+const TRAIL_SPAN_DEG = 48;
+const TRAIL_STEP_DEG = TRAIL_SPAN_DEG / TRAIL_INDICES.length;
+const TRAIL_ARC_WIDTH_DEG = Number((TRAIL_STEP_DEG + 0.35).toFixed(2));
+const TRAIL_MIN_ANGLE_DEG = DUAL_DIAL_START_DEG;
+const TRAIL_OUTER_D = describeSvgArc(240, 240, 152, 0, TRAIL_ARC_WIDTH_DEG);
+const TRAIL_RIM_D = describeSvgArc(240, 240, 186, 0, TRAIL_ARC_WIDTH_DEG);
+const TRAIL_COMET_D = describeSvgArc(240, 240, 102, 0, TRAIL_ARC_WIDTH_DEG);
+const TRAIL_STYLE = {
+  visibility: 'hidden' as const,
+  transform: 'rotate(0deg)',
+  transformOrigin: '240px 240px',
+};
+const ZERO_ARC_D = describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, DUAL_DIAL_START_DEG);
+
+function quantizeUnit(value: number): number {
+  return Math.round(value * 20) / 20;
+}
+
+function quantizeChannel(value: number): number {
+  return Math.min(255, Math.round(value / 8) * 8);
+}
+
+function quantizeRgb(color: { r: number; g: number; b: number }) {
+  return {
+    r: quantizeChannel(color.r),
+    g: quantizeChannel(color.g),
+    b: quantizeChannel(color.b),
+  };
+}
+
+function quantizeMood(mood: ReturnType<typeof computeDualDialsMood>) {
+  return {
+    ...mood,
+    sportBlend: quantizeUnit(mood.sportBlend),
+    redlineProximity: quantizeUnit(mood.redlineProximity),
+    shiftLightIntensity: quantizeUnit(mood.shiftLightIntensity),
+    accentRgb: quantizeRgb(mood.accentRgb),
+    coreRgb: quantizeRgb(mood.coreRgb),
+    ambientRgb: quantizeRgb(mood.ambientRgb),
+    rubyRgb: quantizeRgb(mood.rubyRgb),
+  };
+}
+
+function quantizeProximity(value: number): number {
+  return Math.round(value * 20) / 20;
+}
+
+function applyTrailArcs(
+  outer: Array<SVGPathElement | null>,
+  rim: Array<SVGPathElement | null>,
+  needleAngleDeg: number,
+): void {
+  const available = needleAngleDeg - TRAIL_MIN_ANGLE_DEG;
+  for (let i = 0; i < TRAIL_INDICES.length; i += 1) {
+    const startDeg = needleAngleDeg - TRAIL_SPAN_DEG + i * TRAIL_STEP_DEG;
+    const visible = available > 0.6 && startDeg >= TRAIL_MIN_ANGLE_DEG - 0.01;
+    const transform = `rotate(${startDeg.toFixed(2)}deg)`;
+    const outerEl = outer[i];
+    setLiveStyle(outerEl, 'visibility', visible ? 'visible' : 'hidden');
+    if (visible) setLiveStyle(outerEl, 'transform', transform);
+    const rimEl = rim[i];
+    setLiveStyle(rimEl, 'visibility', visible ? 'visible' : 'hidden');
+    if (visible) setLiveStyle(rimEl, 'transform', transform);
+  }
+}
+
+function applyTrailComets(
+  comets: Array<SVGPathElement | null>,
+  needleAngleDeg: number,
+  active: boolean,
+): void {
+  const available = needleAngleDeg - TRAIL_MIN_ANGLE_DEG;
+  for (let i = 0; i < TRAIL_INDICES.length; i += 1) {
+    const startDeg = needleAngleDeg - TRAIL_SPAN_DEG + i * TRAIL_STEP_DEG;
+    const visible =
+      active && available > 0.6 && startDeg >= TRAIL_MIN_ANGLE_DEG - 0.01;
+    const comet = comets[i];
+    setLiveStyle(comet, 'visibility', visible ? 'visible' : 'hidden');
+    if (visible) {
+      setLiveStyle(comet, 'transform', `rotate(${startDeg.toFixed(2)}deg)`);
+    }
+  }
+}
+
+const liveAttrCache = new WeakMap<Element, Record<string, string>>();
+const liveClassCache = new WeakMap<Element, string>();
+const liveTextCache = new WeakMap<Element, string>();
+
+function setLiveText(el: Element | null | undefined, value: string): void {
+  if (!el) return;
+  if (liveTextCache.get(el) === value) return;
+  liveTextCache.set(el, value);
+  el.textContent = value;
+}
+
+function setLiveAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (!el) return;
+  let cache = liveAttrCache.get(el);
+  if (!cache) {
+    cache = {};
+    liveAttrCache.set(el, cache);
+  }
+  if (cache[name] === value) return;
+  cache[name] = value;
+  el.setAttribute(name, value);
+}
+
+function setLiveStyle(
+  el: HTMLElement | SVGElement | null | undefined,
+  prop: string,
+  value: string,
+): void {
+  if (!el) return;
+  let cache = liveAttrCache.get(el);
+  if (!cache) {
+    cache = {};
+    liveAttrCache.set(el, cache);
+  }
+  const key = `style:${prop}`;
+  if (cache[key] === value) return;
+  cache[key] = value;
+  el.style.setProperty(prop, value);
+}
+
+function toggleLiveClass(el: Element | null | undefined, name: string, active: boolean): void {
+  if (!el) return;
+  const key = `${name}:${active ? '1' : '0'}`;
+  if (liveClassCache.get(el) === key) return;
+  liveClassCache.set(el, key);
+  el.classList.toggle(name, active);
+}
+
+function getHostNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+interface DialSvgRefs {
+  corona: SVGCircleElement | null;
+  scaleGroup: SVGGElement | null;
+  trailGroup: SVGGElement | null;
+  trailOuter: Array<SVGPathElement | null>;
+  trailRim: Array<SVGPathElement | null>;
+  tickGlow: Array<SVGLineElement | null>;
+  tickMain: Array<SVGLineElement | null>;
+  labelGlow: Array<SVGTextElement | null>;
+  labelMain: Array<SVGTextElement | null>;
+  innerGlow: SVGPathElement | null;
+  innerMain: SVGPathElement | null;
+  innerComets: Array<SVGPathElement | null>;
+  needle: SVGGElement | null;
+  centerGroup: SVGGElement | null;
+}
+
+interface RpmSvgRefs extends DialSvgRefs {
+  rubyGroup: SVGGElement | null;
+  rubyStop0: SVGStopElement | null;
+  rubyStop1: SVGStopElement | null;
+  redlineDeep: SVGPathElement | null;
+  redlinePerimeter: SVGPathElement | null;
+  shiftCrown: SVGGElement | null;
 }
 
 function StandbyDualThermalArc({
@@ -823,16 +996,284 @@ function AdaptiveAtfThermalArc({
   );
 }
 
-export function DashDualDials({
+interface ThermalSlotHandle {
+  setTarget: (targetC: number, displayC: number) => void;
+  setReveal: (reveal: number) => void;
+}
+
+interface ThermalArcSlotProps {
+  uid: string;
+  kind: 'coolant' | 'atf';
+  enabled: boolean;
+  initialTempC: number;
+  initialDisplayTempC: number;
+  initialReveal: number;
+  warnC: number;
+  isDark: boolean;
+  glowEnabled: boolean;
+  readoutFontStyle: CSSProperties | undefined;
+  handleRef: { current: ThermalSlotHandle | null };
+}
+
+const ThermalArcSlot = memo(
+  function ThermalArcSlot({
+    uid,
+    kind,
+    enabled,
+    initialTempC,
+    initialDisplayTempC,
+    initialReveal,
+    warnC,
+    isDark,
+    glowEnabled,
+    readoutFontStyle,
+    handleRef,
+  }: ThermalArcSlotProps) {
+    const springRef = useRef<SpringState>(createSpringState(initialTempC));
+    const targetRef = useRef(initialTempC);
+    const revealRef = useRef(initialReveal);
+    const rafRef = useRef<number | null>(null);
+    const lastFrameRef = useRef<number | null>(null);
+    const mountedRef = useRef(true);
+    const pubRef = useRef({
+      smoothedTempC: initialTempC,
+      displayTempC: initialDisplayTempC,
+      reveal: initialReveal,
+      at: -1_000_000,
+      revealAt: -1_000_000,
+    });
+    const [vis, setVis] = useState({
+      smoothedTempC: initialTempC,
+      displayTempC: initialDisplayTempC,
+      reveal: initialReveal,
+    });
+
+    const publish = (next: {
+      smoothedTempC?: number;
+      displayTempC?: number;
+      reveal?: number;
+    }) => {
+      const prev = pubRef.current;
+      const smoothedTempC = next.smoothedTempC ?? prev.smoothedTempC;
+      const displayTempC = next.displayTempC ?? prev.displayTempC;
+      const reveal = next.reveal ?? prev.reveal;
+      if (
+        smoothedTempC === prev.smoothedTempC &&
+        displayTempC === prev.displayTempC &&
+        reveal === prev.reveal
+      ) {
+        return;
+      }
+      prev.smoothedTempC = smoothedTempC;
+      prev.displayTempC = displayTempC;
+      prev.reveal = reveal;
+      setVis({ smoothedTempC, displayTempC, reveal });
+    };
+
+    const handle = useMemo<ThermalSlotHandle>(() => {
+      const tick = (now: number) => {
+        if (!mountedRef.current) return;
+        const dtSec =
+          lastFrameRef.current === null ? 1 / 60 : (now - lastFrameRef.current) / 1000;
+        lastFrameRef.current = now;
+        const res = stepSpring(springRef.current, targetRef.current, dtSec, THERMAL_SPRING_CONFIG);
+        springRef.current = res.next;
+        const smoothed = res.next.value;
+        const pub = pubRef.current;
+        if (
+          (Math.abs(smoothed - pub.smoothedTempC) >= 0.2 && now - pub.at >= 220) ||
+          (res.settled && Math.abs(smoothed - pub.smoothedTempC) > 0.001)
+        ) {
+          pub.at = now;
+          publish({ smoothedTempC: smoothed });
+        }
+        if (!res.settled) {
+          rafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          rafRef.current = null;
+          lastFrameRef.current = null;
+        }
+      };
+
+      const ensureLoop = () => {
+        if (!mountedRef.current) return;
+        if (rafRef.current === null) {
+          lastFrameRef.current = null;
+          rafRef.current = window.requestAnimationFrame(tick);
+        }
+      };
+
+      return {
+        setTarget(targetC: number, displayC: number) {
+          if (!Number.isFinite(targetC)) return;
+          targetRef.current = targetC;
+          if (Number.isFinite(displayC) && displayC !== pubRef.current.displayTempC) {
+            publish({ displayTempC: displayC });
+          }
+          ensureLoop();
+        },
+        setReveal(reveal: number) {
+          if (!Number.isFinite(reveal) || reveal === revealRef.current) return;
+          revealRef.current = reveal;
+          const now = getHostNow();
+          const pub = pubRef.current;
+          if (reveal === 0 || reveal === 1 || now - pub.revealAt >= 64) {
+            pub.revealAt = now;
+            publish({ reveal });
+          }
+        },
+      };
+    }, []);
+
+    useLayoutEffect(() => {
+      handleRef.current = handle;
+      return () => {
+        if (handleRef.current === handle) {
+          handleRef.current = null;
+        }
+      };
+    }, [handle, handleRef]);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      };
+    }, []);
+
+    if (kind === 'coolant') {
+      return enabled ? (
+        <DualThermalArc
+          uid={uid}
+          kind="coolant"
+          smoothedTempC={vis.smoothedTempC}
+          displayTempC={vis.displayTempC}
+          warnC={warnC}
+          reveal={vis.reveal}
+          isDark={isDark}
+          glowEnabled={glowEnabled}
+          readoutFontStyle={readoutFontStyle}
+        />
+      ) : (
+        <StandbyDualThermalArc
+          uid={uid}
+          kind="coolant"
+          reveal={vis.reveal}
+          isDark={isDark}
+          readoutFontStyle={readoutFontStyle}
+        />
+      );
+    }
+
+    return enabled ? (
+      <AdaptiveAtfThermalArc
+        uid={uid}
+        smoothedTempC={vis.smoothedTempC}
+        displayTempC={vis.displayTempC}
+        warnC={warnC}
+        reveal={vis.reveal}
+        isDark={isDark}
+        glowEnabled={glowEnabled}
+        readoutFontStyle={readoutFontStyle}
+      />
+    ) : (
+      <StandbyDualThermalArc
+        uid={uid}
+        kind="atf"
+        reveal={vis.reveal}
+        isDark={isDark}
+        readoutFontStyle={readoutFontStyle}
+      />
+    );
+  },
+  (prev, next) =>
+    prev.uid === next.uid &&
+    prev.kind === next.kind &&
+    prev.enabled === next.enabled &&
+    prev.warnC === next.warnC &&
+    prev.isDark === next.isDark &&
+    prev.glowEnabled === next.glowEnabled &&
+    prev.readoutFontStyle === next.readoutFontStyle &&
+    prev.handleRef === next.handleRef,
+);
+
+interface DashDualDialsSync {
+  sync: ((props: DashDualDialsProps) => void) | null;
+}
+
+interface DashDualDialsViewProps extends DashDualDialsProps {
+  api: DashDualDialsSync;
+}
+
+function telemetryUiStructureKey(telemetry: TelemetryData): string {
+  const availability = telemetry.availableFields;
+  const coolant =
+    Number.isFinite(telemetry.coolantTempC) &&
+    (availability ? Boolean(availability.coolantTempC) : true);
+  const atf =
+    Number.isFinite(telemetry.atfTempC) &&
+    (availability ? Boolean(availability.atfTempC) : true);
+  const selector = availability ? Boolean(availability.selector) : true;
+  const load =
+    Number.isFinite(telemetry.engineLoadPct) &&
+    (availability ? Boolean(availability.engineLoadPct) : true);
+  const voltage = Number.isFinite(telemetry.ecuVoltage) && telemetry.ecuVoltage > 0;
+  return [
+    telemetry.selector,
+    telemetry.gear,
+    coolant ? 'c1' : 'c0',
+    atf ? 'a1' : 'a0',
+    selector ? 's1' : 's0',
+    load ? 'l1' : 'l0',
+    voltage ? 'v1' : 'v0',
+  ].join('|');
+}
+
+function areViewPropsEqual(prev: DashDualDialsViewProps, next: DashDualDialsViewProps): boolean {
+  if (prev.resolvedTheme !== next.resolvedTheme) return false;
+  if (prev.engineHours.limitHours !== next.engineHours.limitHours) return false;
+  const prevSettings = prev.settings;
+  const nextSettings = next.settings;
+  if (
+    prevSettings.accentTheme !== nextSettings.accentTheme ||
+    prevSettings.rpmGlow !== nextSettings.rpmGlow ||
+    prevSettings.telemetryFont !== nextSettings.telemetryFont ||
+    prevSettings.coolantWarnC !== nextSettings.coolantWarnC ||
+    prevSettings.atfWarnC !== nextSettings.atfWarnC ||
+    prevSettings.lowVoltageWarnV !== nextSettings.lowVoltageWarnV
+  ) {
+    return false;
+  }
+  return telemetryUiStructureKey(prev.telemetry) === telemetryUiStructureKey(next.telemetry);
+}
+
+export function DashDualDials(props: DashDualDialsProps) {
+  const apiRef = useRef<DashDualDialsSync>({ sync: null });
+
+  useLayoutEffect(() => {
+    apiRef.current.sync?.(props);
+  });
+
+  return <DashDualDialsView {...props} api={apiRef.current} />;
+}
+
+const DashDualDialsView = memo(function DashDualDialsView({
   telemetry,
   engineHours,
   settings,
   resolvedTheme,
-}: DashDualDialsProps) {
+  api,
+}: DashDualDialsViewProps) {
   const uid = useId().replace(/:/g, '');
   const id = (name: string) => `${uid}-${name}`;
   const isDark = resolvedTheme === 'dark';
   const isEcuLive = useContext(EcuLiveDataContext) ?? true;
+  const ecuLiveRef = useRef(isEcuLive);
+  ecuLiveRef.current = isEcuLive;
   const availability = telemetry.availableFields;
   const hasCoolantData =
     isEcuLive &&
@@ -866,44 +1307,575 @@ export function DashDualDials({
     speed: SpringState;
     rpm: SpringState;
     load: SpringState;
-    coolantTempC: SpringState;
-    atfTempC: SpringState;
   }>({
     speed: createSpringState(metrics.speedRatio),
     rpm: createSpringState(metrics.rpmRatio),
     load: createSpringState(metrics.loadPct),
-    coolantTempC: createSpringState(telemetry.coolantTempC),
-    atfTempC: createSpringState(telemetry.atfTempC),
   });
 
   const targetsRef = useRef({
     speedRatio: metrics.speedRatio,
     rpmRatio: metrics.rpmRatio,
     loadPct: metrics.loadPct,
-    coolantTempC: telemetry.coolantTempC,
-    atfTempC: telemetry.atfTempC,
   });
 
   targetsRef.current = {
     speedRatio: metrics.speedRatio,
     rpmRatio: metrics.rpmRatio,
     loadPct: metrics.loadPct,
-    coolantTempC: telemetry.coolantTempC,
-    atfTempC: telemetry.atfTempC,
   };
 
   const ceremonyStartRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
 
-  const [visual, setVisual] = useState<SmoothedVisualState>(() => ({
-    speedRatio: metrics.speedRatio,
-    rpmRatio: metrics.rpmRatio,
-    loadPct: metrics.loadPct,
-    coolantTempC: telemetry.coolantTempC,
-    atfTempC: telemetry.atfTempC,
-    ceremonyElapsedMs: skipCeremonyRef.current ? WELCOME_CEREMONY_DURATION_MS : 0,
-  }));
+  const renderStateRef = useRef({
+    isDark,
+    glowEnabled: settings.rpmGlow,
+    accentTheme: settings.accentTheme,
+    rawRpm: metrics.rpm,
+    isRedline: metrics.isRedline,
+    loadTone: metrics.loadTone,
+    selector: telemetry.selector,
+    hasLoadData,
+  });
+  renderStateRef.current = {
+    isDark,
+    glowEnabled: settings.rpmGlow,
+    accentTheme: settings.accentTheme,
+    rawRpm: metrics.rpm,
+    isRedline: metrics.isRedline,
+    loadTone: metrics.loadTone,
+    selector: telemetry.selector,
+    hasLoadData,
+  };
+
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const ambientPoolRef = useRef<HTMLDivElement | null>(null);
+  const speedWrapRef = useRef<HTMLDivElement | null>(null);
+  const rpmWrapRef = useRef<HTMLDivElement | null>(null);
+  const centerColRef = useRef<HTMLDivElement | null>(null);
+  const loadBarFillRef = useRef<HTMLDivElement | null>(null);
+  const loadBarCapRef = useRef<HTMLSpanElement | null>(null);
+  const cssVarCacheRef = useRef<Record<string, string>>({});
+
+  const speedSvgRef = useRef<SVGSVGElement | null>(null);
+  const rpmSvgRef = useRef<SVGSVGElement | null>(null);
+  const speedValueRef = useRef<SVGTextElement | null>(null);
+  const rpmValueRef = useRef<SVGTextElement | null>(null);
+  const loadValueRef = useRef<HTMLSpanElement | null>(null);
+  const voltageValueRef = useRef<HTMLSpanElement | null>(null);
+  const voltageStatusRef = useRef<HTMLSpanElement | null>(null);
+  const hoursValueRef = useRef<HTMLSpanElement | null>(null);
+  const hoursBarFillRef = useRef<HTMLDivElement | null>(null);
+  const hoursBeadRef = useRef<HTMLSpanElement | null>(null);
+  const hoursCapRef = useRef<HTMLSpanElement | null>(null);
+  const coolantHandleRef = useRef<ThermalSlotHandle | null>(null);
+  const atfHandleRef = useRef<ThermalSlotHandle | null>(null);
+  const centerRevealRef = useRef(skipCeremonyRef.current ? 1 : 0);
+  const hoursPctRef = useRef(metrics.engineHoursPct);
+  hoursPctRef.current = metrics.engineHoursPct;
+
+  const setCssVar = (name: string, value: string) => {
+    const section = sectionRef.current;
+    const vars = cssVarCacheRef.current;
+    if (!section || vars[name] === value) return;
+    vars[name] = value;
+    section.style.setProperty(name, value);
+  };
+
+  const applyHoursBar = (reveal: number) => {
+    const ratio = Math.max(0, Math.min(1, (hoursPctRef.current * reveal) / 100));
+    const pctClamped = ratio * 100;
+    const isMicro = ratio <= 0.06;
+    const fill = hoursBarFillRef.current;
+    setLiveStyle(fill, 'width', ratio > 0.0005 ? `max(9px, ${pctClamped.toFixed(2)}%)` : '0%');
+    setLiveStyle(fill, 'opacity', ratio > 0.0005 ? '1' : '0');
+    setLiveStyle(hoursBeadRef.current, 'display', isMicro ? 'block' : 'none');
+    setLiveStyle(hoursCapRef.current, 'display', isMicro ? 'none' : 'block');
+  };
+
+  const speedRefs = useRef<DialSvgRefs>({
+    corona: null,
+    scaleGroup: null,
+    trailGroup: null,
+    trailOuter: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    trailRim: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    tickGlow: Array.from({ length: SPEED_TICKS.length }, () => null),
+    tickMain: Array.from({ length: SPEED_TICKS.length }, () => null),
+    labelGlow: Array.from({ length: SPEED_LABELS.length }, () => null),
+    labelMain: Array.from({ length: SPEED_LABELS.length }, () => null),
+    innerGlow: null,
+    innerMain: null,
+    innerComets: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    needle: null,
+    centerGroup: null,
+  });
+
+  const rpmRefs = useRef<RpmSvgRefs>({
+    corona: null,
+    scaleGroup: null,
+    trailGroup: null,
+    trailOuter: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    trailRim: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    tickGlow: Array.from({ length: RPM_TICKS.length }, () => null),
+    tickMain: Array.from({ length: RPM_TICKS.length }, () => null),
+    labelGlow: Array.from({ length: RPM_LABELS.length }, () => null),
+    labelMain: Array.from({ length: RPM_LABELS.length }, () => null),
+    innerGlow: null,
+    innerMain: null,
+    innerComets: Array.from({ length: TRAIL_INDICES.length }, () => null),
+    needle: null,
+    centerGroup: null,
+    rubyGroup: null,
+    rubyStop0: null,
+    rubyStop1: null,
+    redlineDeep: null,
+    redlinePerimeter: null,
+    shiftCrown: null,
+  });
+
+  const computeFrame = (elapsedMs: number) => {
+    const rs = renderStateRef.current;
+    const sp = springsRef.current;
+    const speedRatio = clamp01(sp.speed.value);
+    const rpmRatio = clamp01(sp.rpm.value);
+    const loadPct = Math.max(0, Math.min(100, sp.load.value));
+    const cer = evaluateWelcomeCeremony(elapsedMs, skipCeremonyRef.current);
+    const displaySpeedRatio =
+      cer.sweepOverrideRatio === null
+        ? speedRatio
+        : lerp(cer.sweepOverrideRatio, speedRatio, cer.liveBlend);
+    const displayRpmRatio =
+      cer.sweepOverrideRatio === null
+        ? rpmRatio
+        : lerp(cer.sweepOverrideRatio, rpmRatio, cer.liveBlend);
+    const displaySpeedKmh = displaySpeedRatio * FULLSCREEN_MAX_SPEED;
+    const displayRpmK = displayRpmRatio * 8;
+    const displayRpmRaw = displayRpmRatio * 8000;
+    const mood = quantizeMood(
+      computeDualDialsMood(
+        cer.isComplete ? displayRpmRaw : rs.rawRpm,
+        loadPct,
+        rs.accentTheme,
+        rs.isDark,
+      ),
+    );
+    const accentCss = rgbToCss(mood.accentRgb);
+    const coreCss = rgbToCss(mood.coreRgb);
+    const ambientCss = rgbToCss(mood.ambientRgb);
+    const rubyCss = rgbToCss(mood.rubyRgb);
+    const rpmPointerCss = displayRpmRaw >= 6550 || rs.isRedline ? rubyCss : accentCss;
+    const speedAngle = DUAL_DIAL_START_DEG + displaySpeedRatio * DUAL_DIAL_SWEEP_DEG;
+    const rpmAngle = DUAL_DIAL_START_DEG + displayRpmRatio * DUAL_DIAL_SWEEP_DEG;
+
+    return {
+      speedRatio,
+      rpmRatio,
+      loadPct,
+      cer,
+      displaySpeedRatio,
+      displayRpmRatio,
+      displaySpeedKmh,
+      displayRpmK,
+      displayRpmRaw,
+      mood,
+      accentCss,
+      coreCss,
+      ambientCss,
+      rubyCss,
+      rpmPointerCss,
+      speedAngle,
+      rpmAngle,
+    };
+  };
+
+  const applyFrame = (frame: ReturnType<typeof computeFrame>) => {
+    const rs = renderStateRef.current;
+    const isDarkNow = rs.isDark;
+    const glowNow = rs.glowEnabled;
+    const { mood, cer } = frame;
+    const section = sectionRef.current;
+    const setVar = setCssVar;
+    const wake = cer.bezelWake;
+
+    setVar('--dial-accent', frame.accentCss);
+    setVar('--dial-core', frame.coreCss);
+    setVar('--dial-ambient', frame.ambientCss);
+    setVar('--dial-ruby', frame.rubyCss);
+    setVar('--dial-rpm-pointer', frame.rpmPointerCss);
+    setVar('--dial-amb-58', rgbToCss(mood.ambientRgb, 0.58));
+    setVar('--dial-amb-16', rgbToCss(mood.ambientRgb, 0.16));
+    setVar('--dial-amb-18', rgbToCss(mood.ambientRgb, 0.18));
+    setVar(
+      '--dial-right-64',
+      rgbToCss(mood.redlineProximity > 0.5 ? mood.rubyRgb : mood.ambientRgb, 0.64),
+    );
+    setVar('--dial-ambient-20', rgbToCss(mood.ambientRgb, 0.2));
+    setVar('--dial-ambient-22', rgbToCss(mood.ambientRgb, 0.22));
+    setVar('--dial-ruby-22', rgbToCss(mood.rubyRgb, 0.22));
+    setVar(
+      '--dial-divider',
+      isDarkNow
+        ? rgbToCss(mood.ambientRgb, 0.28 + mood.sportBlend * 0.22)
+        : rgbToCss(mood.ambientRgb, 0.24 + mood.sportBlend * 0.14),
+    );
+    setVar(
+      '--dial-selector-glow',
+      rgbToCss(
+        rs.selector === 'R' ? mood.rubyRgb : mood.ambientRgb,
+        isDarkNow ? 0.38 : 0.36,
+      ),
+    );
+    setVar(
+      '--dial-gear-color',
+      mood.isShiftPulseActive ? frame.rubyCss : 'var(--text-primary)',
+    );
+    setVar(
+      '--dial-gear-glow',
+      rgbToCss(
+        rs.selector === 'R' || mood.isShiftPulseActive ? mood.rubyRgb : mood.ambientRgb,
+        0.32,
+      ),
+    );
+    setVar(
+      '--dial-flare-color',
+      rgbToCss(rs.selector === 'R' ? mood.rubyRgb : mood.ambientRgb, isDarkNow ? 0.55 : 0.26),
+    );
+    setVar(
+      '--dial-load-color',
+      rs.loadTone === 'normal' ? frame.accentCss : toneColorForLoad(rs.loadTone),
+    );
+    setVar(
+      '--dial-load-text-color',
+      !rs.hasLoadData
+        ? 'var(--text-muted)'
+        : rs.loadTone === 'normal'
+          ? 'var(--text-primary)'
+          : toneColorForLoad(rs.loadTone),
+    );
+    setVar(
+      '--dial-rpm-number-color',
+      rs.isRedline ? 'var(--dial-ruby)' : 'var(--text-primary)',
+    );
+    setVar(
+      '--dial-rpm-number-shadow',
+      rs.isRedline ? 'var(--dial-ruby-22)' : 'var(--dial-ambient-22)',
+    );
+
+    setLiveAttr(section, 'data-ceremony', cer.isComplete ? 'ready' : 'running');
+    setLiveAttr(section, 'data-mood', mood.sportBlend > 0.35 ? 'sport' : 'cruise');
+    setLiveAttr(section, 'data-shift-light', mood.isShiftPulseActive ? 'active' : 'idle');
+
+    const poolOpacity = isDarkNow
+      ? (0.14 + mood.sportBlend * 0.14 + mood.shiftLightIntensity * 0.08) * wake
+      : (0.05 + mood.sportBlend * 0.05) * wake;
+    setLiveStyle(ambientPoolRef.current, 'opacity', poolOpacity.toFixed(2));
+
+    const dialOpacity = (0.25 + wake * 0.75).toFixed(3);
+    const dialScale = `scale(${(0.985 + wake * 0.015).toFixed(4)})`;
+    setLiveStyle(speedWrapRef.current, 'opacity', dialOpacity);
+    setLiveStyle(speedWrapRef.current, 'transform', dialScale);
+    setLiveStyle(rpmWrapRef.current, 'opacity', dialOpacity);
+    setLiveStyle(rpmWrapRef.current, 'transform', dialScale);
+
+    const cr = cer.centerReveal;
+    centerRevealRef.current = cr;
+    setLiveStyle(centerColRef.current, 'opacity', cr.toFixed(3));
+    setLiveStyle(
+      centerColRef.current,
+      'transform',
+      `translateY(${((1 - cr) * 10).toFixed(2)}px)`,
+    );
+    applyHoursBar(cr);
+    coolantHandleRef.current?.setReveal(cer.thermalReveal);
+    atfHandleRef.current?.setReveal(cer.thermalReveal);
+
+    const loadRatio = rs.hasLoadData ? Math.max(0, (frame.loadPct * cr) / 100) : 0;
+    setLiveStyle(
+      loadBarFillRef.current,
+      'width',
+      loadRatio > 0.002
+        ? `max(9px, ${Math.min(100, loadRatio * 100).toFixed(2)}%)`
+        : '0%',
+    );
+    setLiveStyle(loadBarFillRef.current, 'opacity', loadRatio > 0.002 ? '1' : '0');
+    setLiveStyle(
+      loadBarCapRef.current,
+      'opacity',
+      loadRatio > 0.04 ? (isDarkNow ? '0.94' : '0.85') : '0.65',
+    );
+
+    const s = speedRefs.current;
+    if (glowNow) {
+      setLiveAttr(
+        s.corona,
+        'opacity',
+        (isDarkNow ? (0.14 + mood.sportBlend * 0.18) * wake : 0.07).toFixed(3),
+      );
+    }
+    setLiveAttr(s.scaleGroup, 'opacity', wake.toFixed(3));
+    if (glowNow) {
+      setLiveAttr(s.trailGroup, 'opacity', wake.toFixed(3));
+      const hasTrail = frame.speedAngle - DUAL_DIAL_START_DEG > 0.6;
+      setLiveAttr(s.trailGroup, 'display', hasTrail ? 'inline' : 'none');
+      if (hasTrail) {
+        applyTrailArcs(s.trailOuter, s.trailRim, frame.speedAngle);
+      }
+    }
+
+    for (let i = 0; i < SPEED_TICKS.length; i += 1) {
+      const tick = SPEED_TICKS[i];
+      if (!tick) continue;
+      const lit = tick.val <= frame.displaySpeedKmh + 0.5;
+      const proximity = quantizeProximity(computeScaleProximity(tick.deg, frame.speedAngle, 12));
+      const baseOpacity = lit ? 0.92 : tick.isMajor ? 0.68 : 0.36;
+      const finalOpacity = Math.min(1, baseOpacity + proximity * 0.45);
+      if (glowNow && isDarkNow) {
+        const glowEl = s.tickGlow[i];
+        const glowVisible = proximity > 0.22;
+        setLiveStyle(glowEl, 'visibility', glowVisible ? 'visible' : 'hidden');
+        if (glowVisible) {
+          setLiveAttr(glowEl, 'opacity', (proximity * 0.38).toFixed(3));
+        }
+      }
+      const main = s.tickMain[i];
+      setLiveAttr(
+        main,
+        'stroke',
+        proximity > 0.52
+          ? isDarkNow
+            ? '#ffffff'
+            : 'var(--dial-accent)'
+          : lit
+            ? 'var(--dial-accent)'
+            : 'var(--text-muted)',
+      );
+      setLiveAttr(
+        main,
+        'stroke-width',
+        ((tick.isMajor ? 2.4 : 1.15) + proximity * 0.65).toFixed(3),
+      );
+      setLiveAttr(main, 'opacity', finalOpacity.toFixed(3));
+    }
+
+    for (let i = 0; i < SPEED_LABELS.length; i += 1) {
+      const item = SPEED_LABELS[i];
+      if (!item) continue;
+      const lit = item.val <= frame.displaySpeedKmh + 1;
+      const proximity = quantizeProximity(computeScaleProximity(item.deg, frame.speedAngle, 11));
+      if (glowNow && isDarkNow) {
+        const glowEl = s.labelGlow[i];
+        const glowVisible = proximity > 0.28;
+        setLiveStyle(glowEl, 'visibility', glowVisible ? 'visible' : 'hidden');
+        if (glowVisible) {
+          setLiveAttr(glowEl, 'opacity', (proximity * 0.42).toFixed(3));
+        }
+      }
+      const main = s.labelMain[i];
+      setLiveAttr(
+        main,
+        'fill',
+        proximity > 0.45
+          ? isDarkNow
+            ? '#ffffff'
+            : 'var(--dial-accent)'
+          : lit
+            ? 'var(--text-primary)'
+            : 'var(--text-secondary)',
+      );
+      setLiveAttr(main, 'opacity', (lit ? 0.96 : 0.62 + proximity * 0.38).toFixed(3));
+    }
+
+    const activeSpeed = frame.displaySpeedRatio > 0.004;
+    if (glowNow && isDarkNow) {
+      setLiveAttr(s.innerGlow, 'opacity', activeSpeed ? '0.18' : '0');
+      if (activeSpeed) {
+        setLiveAttr(
+          s.innerGlow,
+          'd',
+          describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, frame.speedAngle),
+        );
+      }
+    }
+    setLiveAttr(s.innerMain, 'opacity', activeSpeed ? '0.86' : '0');
+    if (activeSpeed) {
+      setLiveAttr(
+        s.innerMain,
+        'd',
+        describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, frame.speedAngle),
+      );
+    }
+    applyTrailComets(s.innerComets, frame.speedAngle, activeSpeed);
+    setLiveStyle(s.needle, 'transform', `rotate(${frame.speedAngle.toFixed(3)}deg)`);
+    setLiveAttr(s.needle, 'opacity', wake.toFixed(3));
+    setLiveAttr(s.centerGroup, 'opacity', (0.35 + cr * 0.65).toFixed(3));
+
+    const r = rpmRefs.current;
+    if (glowNow) {
+      setLiveAttr(
+        r.corona,
+        'stroke',
+        mood.isShiftPulseActive ? 'var(--dial-ruby)' : 'var(--dial-ambient)',
+      );
+      setLiveAttr(r.corona, 'stroke-width', mood.isShiftPulseActive ? '8' : '6');
+      setLiveAttr(
+        r.corona,
+        'opacity',
+        (isDarkNow
+          ? (0.14 + mood.sportBlend * 0.18 + mood.shiftLightIntensity * 0.24) * wake
+          : 0.08
+        ).toFixed(3),
+      );
+      toggleLiveClass(r.corona, 'dual-shift-pulse', mood.isShiftPulseActive);
+    }
+    setLiveAttr(r.rubyGroup, 'opacity', wake.toFixed(3));
+    setLiveAttr(
+      r.rubyStop0,
+      'stop-opacity',
+      ((isDarkNow ? 0.36 : 0.22) + mood.redlineProximity * 0.3).toFixed(3),
+    );
+    setLiveAttr(
+      r.rubyStop1,
+      'stop-opacity',
+      ((isDarkNow ? 0.2 : 0.1) + mood.redlineProximity * 0.22).toFixed(3),
+    );
+    setLiveAttr(
+      r.redlineDeep,
+      'opacity',
+      ((isDarkNow ? 0.12 : 0.08) + mood.redlineProximity * (isDarkNow ? 0.26 : 0.14)).toFixed(3),
+    );
+    setLiveAttr(
+      r.redlinePerimeter,
+      'stroke-width',
+      (2.2 + mood.redlineProximity * 1.4).toFixed(2),
+    );
+    setLiveAttr(r.redlinePerimeter, 'opacity', (0.62 + mood.redlineProximity * 0.38).toFixed(3));
+    setLiveAttr(r.scaleGroup, 'opacity', wake.toFixed(3));
+    if (glowNow) {
+      setLiveAttr(r.trailGroup, 'opacity', wake.toFixed(3));
+      const hasTrail = frame.rpmAngle - DUAL_DIAL_START_DEG > 0.6;
+      setLiveAttr(r.trailGroup, 'display', hasTrail ? 'inline' : 'none');
+      if (hasTrail) {
+        applyTrailArcs(r.trailOuter, r.trailRim, frame.rpmAngle);
+      }
+    }
+
+    for (let i = 0; i < RPM_TICKS.length; i += 1) {
+      const tick = RPM_TICKS[i];
+      if (!tick) continue;
+      const lit = tick.val <= frame.displayRpmK + 0.04;
+      const proximity = quantizeProximity(computeScaleProximity(tick.deg, frame.rpmAngle, 17));
+      const baseStroke = tick.isRed
+        ? 'var(--dial-ruby)'
+        : lit
+          ? 'var(--dial-accent)'
+          : 'var(--text-muted)';
+      const baseOpacity = lit || tick.isRed ? 0.92 : tick.isMajor ? 0.7 : 0.38;
+      if (glowNow && isDarkNow) {
+        const glowEl = r.tickGlow[i];
+        const glowVisible = proximity > 0.22 || (tick.isDeepRed && mood.redlineProximity > 0.35);
+        setLiveStyle(glowEl, 'visibility', glowVisible ? 'visible' : 'hidden');
+        if (glowVisible) {
+          setLiveAttr(
+            glowEl,
+            'opacity',
+            Math.max(
+              proximity * 0.42,
+              tick.isDeepRed ? mood.redlineProximity * 0.35 : 0,
+            ).toFixed(3),
+          );
+        }
+      }
+      const main = r.tickMain[i];
+      setLiveAttr(
+        main,
+        'stroke',
+        proximity > 0.52 ? (isDarkNow ? '#ffffff' : 'var(--dial-rpm-pointer)') : baseStroke,
+      );
+      setLiveAttr(
+        main,
+        'stroke-width',
+        ((tick.isMajor ? 2.6 : 1.15) + proximity * 0.7).toFixed(3),
+      );
+      setLiveAttr(main, 'opacity', Math.min(1, baseOpacity + proximity * 0.45).toFixed(3));
+    }
+
+    for (let i = 0; i < RPM_LABELS.length; i += 1) {
+      const item = RPM_LABELS[i];
+      if (!item) continue;
+      const lit = item.val <= frame.displayRpmK + 0.08;
+      const proximity = quantizeProximity(computeScaleProximity(item.deg, frame.rpmAngle, 23));
+      const rubyBoost = item.isRed ? mood.redlineProximity : 0;
+      if (glowNow && isDarkNow) {
+        const glowEl = r.labelGlow[i];
+        const glowVisible = proximity > 0.24 || rubyBoost > 0.25;
+        setLiveStyle(glowEl, 'visibility', glowVisible ? 'visible' : 'hidden');
+        if (glowVisible) {
+          setLiveAttr(
+            glowEl,
+            'opacity',
+            Math.max(proximity * 0.48, rubyBoost * 0.55).toFixed(3),
+          );
+        }
+      }
+      const main = r.labelMain[i];
+      setLiveAttr(
+        main,
+        'fill',
+        proximity > 0.48
+          ? isDarkNow
+            ? '#ffffff'
+            : 'var(--dial-rpm-pointer)'
+          : item.isRed
+            ? 'var(--dial-ruby)'
+            : lit
+              ? 'var(--text-primary)'
+              : 'var(--text-secondary)',
+      );
+      const labelOpacity = item.isRed
+        ? 0.88 + rubyBoost * 0.12
+        : lit
+          ? 0.96
+          : 0.64 + proximity * 0.36;
+      setLiveAttr(main, 'opacity', labelOpacity.toFixed(3));
+    }
+
+    const crownActive = mood.shiftLightIntensity > 0.02;
+    setLiveAttr(r.shiftCrown, 'display', crownActive ? 'inline' : 'none');
+    if (crownActive) {
+      setLiveAttr(r.shiftCrown, 'opacity', mood.shiftLightIntensity.toFixed(3));
+    }
+    toggleLiveClass(r.shiftCrown, 'dual-shift-pulse', mood.isShiftPulseActive);
+
+    const activeRpm = frame.displayRpmRatio > 0.004;
+    if (glowNow && isDarkNow) {
+      setLiveAttr(
+        r.innerGlow,
+        'opacity',
+        activeRpm ? (mood.isShiftPulseActive ? '0.32' : '0.2') : '0',
+      );
+      if (activeRpm) {
+        setLiveAttr(
+          r.innerGlow,
+          'd',
+          describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, frame.rpmAngle),
+        );
+      }
+    }
+    setLiveAttr(r.innerMain, 'opacity', activeRpm ? '0.9' : '0');
+    if (activeRpm) {
+      setLiveAttr(
+        r.innerMain,
+        'd',
+        describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, frame.rpmAngle),
+      );
+    }
+    applyTrailComets(r.innerComets, frame.rpmAngle, activeRpm);
+    setLiveStyle(r.needle, 'transform', `rotate(${frame.rpmAngle.toFixed(3)}deg)`);
+    setLiveAttr(r.needle, 'opacity', wake.toFixed(3));
+    setLiveAttr(r.centerGroup, 'opacity', (0.35 + cr * 0.65).toFixed(3));
+  };
 
   // Gear shift & selector change micro-animation pulse key
   const prevGearKeyRef = useRef<string>(
@@ -925,7 +1897,7 @@ export function DashDualDials({
 
   // Persistent 60 FPS Spring-Damper + Welcome Ceremony runner (never tears down on telemetry ticks)
   const mountedRef = useRef(true);
-  const startLoopRef = useRef<() => void>(() => {});
+  const startLoopRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -950,32 +1922,16 @@ export function DashDualDials({
       const sRes = stepSpring(sp.speed, targets.speedRatio, dtSec, NEEDLE_SPRING_CONFIG);
       const rRes = stepSpring(sp.rpm, targets.rpmRatio, dtSec, NEEDLE_SPRING_CONFIG);
       const lRes = stepSpring(sp.load, targets.loadPct, dtSec, BAR_SPRING_CONFIG);
-      const cRes = stepSpring(sp.coolantTempC, targets.coolantTempC, dtSec, THERMAL_SPRING_CONFIG);
-      const aRes = stepSpring(sp.atfTempC, targets.atfTempC, dtSec, THERMAL_SPRING_CONFIG);
 
       sp.speed = sRes.next;
       sp.rpm = rRes.next;
       sp.load = lRes.next;
-      sp.coolantTempC = cRes.next;
-      sp.atfTempC = aRes.next;
 
       const ceremonyDone = elapsedMs >= WELCOME_CEREMONY_DURATION_MS;
       const allSettled =
-        ceremonyDone &&
-        sRes.settled &&
-        rRes.settled &&
-        lRes.settled &&
-        cRes.settled &&
-        aRes.settled;
+        ceremonyDone && sRes.settled && rRes.settled && lRes.settled;
 
-      setVisual({
-        speedRatio: Math.max(0, Math.min(1, sp.speed.value)),
-        rpmRatio: Math.max(0, Math.min(1, sp.rpm.value)),
-        loadPct: Math.max(0, Math.min(100, sp.load.value)),
-        coolantTempC: sp.coolantTempC.value,
-        atfTempC: sp.atfTempC.value,
-        ceremonyElapsedMs: ceremonyDone ? WELCOME_CEREMONY_DURATION_MS : elapsedMs,
-      });
+      applyFrame(computeFrame(elapsedMs));
 
       if (!allSettled) {
         rafIdRef.current = window.requestAnimationFrame(tick);
@@ -1008,121 +1964,150 @@ export function DashDualDials({
   // Wake the persistent spring loop only when live gauge targets update (not on 1s engine-hours tick)
   useEffect(() => {
     startLoopRef.current();
-  }, [
-    metrics.speedRatio,
-    metrics.rpmRatio,
-    metrics.loadPct,
-    telemetry.coolantTempC,
-    telemetry.atfTempC,
-  ]);
+  }, [metrics.speedRatio, metrics.rpmRatio, metrics.loadPct]);
 
-  const ceremony = evaluateWelcomeCeremony(
-    visual.ceremonyElapsedMs,
-    skipCeremonyRef.current,
-  );
+  const syncLive = (next: DashDualDialsProps) => {
+    const nextMetrics = computeFullscreenMetrics(
+      next.telemetry,
+      next.engineHours,
+      next.settings,
+    );
+    const nextIsLive = ecuLiveRef.current;
+    const avail = next.telemetry.availableFields;
+    const nextHasCoolant =
+      nextIsLive &&
+      Number.isFinite(next.telemetry.coolantTempC) &&
+      (avail ? Boolean(avail.coolantTempC) : true);
+    const nextHasAtf =
+      nextIsLive &&
+      Number.isFinite(next.telemetry.atfTempC) &&
+      (avail ? Boolean(avail.atfTempC) : true);
+    const nextHasLoad =
+      nextIsLive &&
+      Number.isFinite(next.telemetry.engineLoadPct) &&
+      (avail ? Boolean(avail.engineLoadPct) : true);
+    const nextHasVoltage =
+      nextIsLive &&
+      Number.isFinite(next.telemetry.ecuVoltage) &&
+      next.telemetry.ecuVoltage > 0;
+    const nextIsDark = next.resolvedTheme === 'dark';
 
-  // Blend needle positions smoothly between Welcome Ceremony sweep and spring-damped live telemetry
-  const displaySpeedRatio =
-    ceremony.sweepOverrideRatio === null
-      ? visual.speedRatio
-      : lerp(ceremony.sweepOverrideRatio, visual.speedRatio, ceremony.liveBlend);
+    targetsRef.current = {
+      speedRatio: nextMetrics.speedRatio,
+      rpmRatio: nextMetrics.rpmRatio,
+      loadPct: nextMetrics.loadPct,
+    };
+    renderStateRef.current = {
+      isDark: nextIsDark,
+      glowEnabled: next.settings.rpmGlow,
+      accentTheme: next.settings.accentTheme,
+      rawRpm: nextMetrics.rpm,
+      isRedline: nextMetrics.isRedline,
+      loadTone: nextMetrics.loadTone,
+      selector: next.telemetry.selector,
+      hasLoadData: nextHasLoad,
+    };
 
-  const displayRpmRatio =
-    ceremony.sweepOverrideRatio === null
-      ? visual.rpmRatio
-      : lerp(ceremony.sweepOverrideRatio, visual.rpmRatio, ceremony.liveBlend);
+    setLiveText(speedValueRef.current, String(nextMetrics.speedKmh));
+    setLiveText(rpmValueRef.current, nextMetrics.rpmFormatted);
+    setLiveText(loadValueRef.current, nextHasLoad ? `${nextMetrics.loadPct}%` : '—');
+    setLiveText(voltageValueRef.current, nextHasVoltage ? nextMetrics.voltageFormatted : '—');
+    setLiveText(
+      voltageStatusRef.current,
+      nextHasVoltage ? nextMetrics.voltageStatus.label : 'Нет данных',
+    );
+    setLiveText(hoursValueRef.current, nextMetrics.engineHoursFormatted);
 
-  const displaySpeedKmh = displaySpeedRatio * FULLSCREEN_MAX_SPEED;
-  const displayRpmK = displayRpmRatio * 8;
-  const displayRpmRaw = displayRpmRatio * 8000;
-
-  // Dynamic RPM / Load ambient & optical lighting mood
-  const mood = useMemo(
-    () =>
-      computeDualDialsMood(
-        ceremony.isComplete ? displayRpmRaw : metrics.rpm,
-        visual.loadPct,
-        settings.accentTheme,
-        isDark,
-      ),
-    [ceremony.isComplete, displayRpmRaw, metrics.rpm, visual.loadPct, settings.accentTheme, isDark],
-  );
-
-  const voltageColor =
-    !hasVoltageData
+    const nextVoltageColor = !nextHasVoltage
       ? 'var(--text-muted)'
-      : metrics.voltageStatus.level === 'normal'
+      : nextMetrics.voltageStatus.level === 'normal'
         ? 'var(--text-primary)'
-        : toneColorForLevel(metrics.voltageStatus.level);
+        : toneColorForLevel(nextMetrics.voltageStatus.level);
+    const nextVoltageDot = nextHasVoltage
+      ? toneColorForLevel(nextMetrics.voltageStatus.level)
+      : 'var(--text-muted)';
+    const nextVoltageStatusColor = !nextHasVoltage
+      ? 'var(--text-muted)'
+      : nextMetrics.voltageStatus.level === 'normal'
+        ? nextIsDark
+          ? 'rgba(182, 198, 220, 0.86)'
+          : 'rgba(51, 65, 85, 0.88)'
+        : nextVoltageColor;
+    setCssVar('--dial-voltage-color', nextVoltageColor);
+    setCssVar('--dial-voltage-dot', nextVoltageDot);
+    setCssVar('--dial-voltage-status-color', nextVoltageStatusColor);
 
-  const voltageDotColor = hasVoltageData
-    ? toneColorForLevel(metrics.voltageStatus.level)
-    : 'var(--text-muted)';
+    const nextHoursColor =
+      nextMetrics.engineHoursStatus.level === 'normal'
+        ? 'var(--accent)'
+        : toneColorForLevel(nextMetrics.engineHoursStatus.level);
+    setCssVar('--dial-hours-color', nextHoursColor);
+    hoursPctRef.current = nextMetrics.engineHoursPct;
+    applyHoursBar(centerRevealRef.current);
+
+    setLiveAttr(
+      speedSvgRef.current,
+      'aria-label',
+      `Спидометр ${nextMetrics.speedKmh} км/ч, температура ОЖ ${nextHasCoolant ? `${nextMetrics.coolantTempC} °C` : 'нет данных'}`,
+    );
+    setLiveAttr(
+      rpmSvgRef.current,
+      'aria-label',
+      `Тахометр ${nextMetrics.rpm} об/мин, температура АКПП ${nextHasAtf ? `${nextMetrics.atfTempC} °C` : 'нет данных'}`,
+    );
+    if (Number.isFinite(next.telemetry.coolantTempC)) {
+      coolantHandleRef.current?.setTarget(
+        next.telemetry.coolantTempC,
+        nextMetrics.coolantTempC,
+      );
+    }
+    if (Number.isFinite(next.telemetry.atfTempC)) {
+      atfHandleRef.current?.setTarget(next.telemetry.atfTempC, nextMetrics.atfTempC);
+    }
+    startLoopRef.current();
+  };
+
+  // Re-sync imperative DOM after React renders (props/theme/gear key/thermal state changes)
+  useLayoutEffect(() => {
+    api.sync = syncLive;
+    const now = getHostNow();
+    const elapsedMs = skipCeremonyRef.current
+      ? WELCOME_CEREMONY_DURATION_MS
+      : ceremonyStartRef.current === null
+        ? 0
+        : Math.max(0, now - ceremonyStartRef.current);
+    applyFrame(computeFrame(elapsedMs));
+  });
+
+  const glowEnabled = settings.rpmGlow;
 
   const voltageStatusLabel = hasVoltageData
     ? metrics.voltageStatus.label
     : 'Нет данных';
 
-  const loadColor =
-    metrics.loadTone === 'normal'
-      ? rgbToCss(mood.accentRgb)
-      : toneColorForLoad(metrics.loadTone);
-
-  const hoursColor =
-    metrics.engineHoursStatus.level === 'normal'
-      ? 'var(--accent)'
-      : toneColorForLevel(metrics.engineHoursStatus.level);
-
-  // Dynamic angles
-  const speedAngle = DUAL_DIAL_START_DEG + displaySpeedRatio * DUAL_DIAL_SWEEP_DEG;
-  const rpmAngle = DUAL_DIAL_START_DEG + displayRpmRatio * DUAL_DIAL_SWEEP_DEG;
-
-  const speedTrailSegments = useMemo(
-    () => buildTrailArcSegments(speedAngle, DUAL_DIAL_START_DEG, 48, 10),
-    [speedAngle],
-  );
-  const rpmTrailSegments = useMemo(
-    () => buildTrailArcSegments(rpmAngle, DUAL_DIAL_START_DEG, 48, 10),
-    [rpmAngle],
-  );
-
-  const glowEnabled = settings.rpmGlow;
-  const accentCss = rgbToCss(mood.accentRgb);
-  const coreCss = rgbToCss(mood.coreRgb);
-  const ambientCss = rgbToCss(mood.ambientRgb);
-  const rubyCss = rgbToCss(mood.rubyRgb);
-  const rpmPointerCss =
-    displayRpmRaw >= 6550 || metrics.isRedline ? rubyCss : accentCss;
-
-  // Dynamic ambient stage lighting behind the twin wells
-  const ambientPoolOpacity = isDark
-    ? (0.14 + mood.sportBlend * 0.14 + mood.shiftLightIntensity * 0.08) * ceremony.bezelWake
-    : (0.05 + mood.sportBlend * 0.05) * ceremony.bezelWake;
-
-  const glassDividerColor = isDark
-    ? rgbToCss(mood.ambientRgb, 0.28 + mood.sportBlend * 0.22)
-    : rgbToCss(mood.ambientRgb, 0.24 + mood.sportBlend * 0.14);
-
   const activeSelectorIndex = hasSelectorData
     ? SELECTORS.indexOf(telemetry.selector)
     : -1;
-  const isCustomTelemetryFont = settings.telemetryFont.startsWith('custom-');
-  const customFontFallbackStyle: CSSProperties | undefined = isCustomTelemetryFont
-    ? ({
-        fontFamily: TT_FORS_CSS_FAMILY,
-        '--font-telemetry': TT_FORS_CSS_FAMILY,
-        '--telemetry-weight': '700',
-      } as CSSProperties)
-    : undefined;
+  const activeTileAccent =
+    telemetry.selector === 'D' ? 'var(--dial-accent)' : gearTone.colorVar;
+  const customFontFallbackStyle = useMemo<CSSProperties | undefined>(() => {
+    if (!settings.telemetryFont.startsWith('custom-')) return undefined;
+    return {
+      fontFamily: TT_FORS_CSS_FAMILY,
+      '--font-telemetry': TT_FORS_CSS_FAMILY,
+      '--telemetry-weight': '700',
+    } as CSSProperties;
+  }, [settings.telemetryFont]);
 
   return (
     <section
+      ref={sectionRef}
       data-testid="dash-variant-dual-dials"
-      data-ceremony={ceremony.isComplete ? 'ready' : 'running'}
-      data-mood={mood.sportBlend > 0.35 ? 'sport' : 'cruise'}
-      data-shift-light={mood.isShiftPulseActive ? 'active' : 'idle'}
+      data-ceremony={skipCeremonyRef.current ? 'ready' : 'running'}
+      data-mood="cruise"
+      data-shift-light="idle"
       aria-label="Дашборд Вариант 3: Два Колодца Hyundai / Genesis"
-      className="relative grid h-full w-full grid-cols-1 items-center gap-2 overflow-hidden px-4 py-2 select-none md:grid-cols-[1fr_minmax(196px,244px)_1fr] md:gap-4 md:px-7 md:py-3 [@media(max-height:640px)]:py-1.5"
+      className="relative grid h-full w-full grid-cols-1 items-center gap-2 overflow-hidden px-4 py-2 select-none md:grid-cols-[1fr_196px_1fr] md:gap-0 md:px-0 md:py-3 [@media(max-height:640px)]:py-1.5"
       style={{
         background: isDark
           ? 'radial-gradient(ellipse 85% 92% at 50% 48%, #0c111a 0%, #070a10 64%, #04060a 100%)'
@@ -1131,55 +2116,44 @@ export function DashDualDials({
     >
       {/* Dynamic Telemetry-Responsive Ambient Cockpit Glow Pools (GPU opacity/color) */}
       <div
+        ref={ambientPoolRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden"
-        style={{
-          opacity: ambientPoolOpacity,
-          transition: 'opacity 240ms ease-out',
-        }}
+        style={{ opacity: 0 }}
       >
         <div
           className="absolute top-1/2 left-[22%] h-[460px] w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-full"
           style={{
-            background: `radial-gradient(circle, ${rgbToCss(mood.ambientRgb, 0.58)} 0%, ${rgbToCss(mood.ambientRgb, 0.16)} 44%, transparent 72%)`,
+            background:
+              'radial-gradient(circle, var(--dial-amb-58) 0%, var(--dial-amb-16) 44%, transparent 72%)',
           }}
         />
         <div
           className="absolute top-1/2 right-[22%] h-[460px] w-[460px] translate-x-1/2 -translate-y-1/2 rounded-full"
           style={{
-            background: `radial-gradient(circle, ${rgbToCss(
-              mood.redlineProximity > 0.5 ? mood.rubyRgb : mood.ambientRgb,
-              0.64,
-            )} 0%, ${rgbToCss(mood.ambientRgb, 0.18)} 46%, transparent 72%)`,
+            background:
+              'radial-gradient(circle, var(--dial-right-64) 0%, var(--dial-amb-18) 46%, transparent 72%)',
           }}
         />
       </div>
 
       {/* LEFT CIRCULAR DIAL: SPEED + COOLANT OUTER ARC */}
       <div
+        ref={speedWrapRef}
         className="relative z-10 flex h-full min-h-0 items-center justify-center"
-        style={{
-          opacity: 0.25 + ceremony.bezelWake * 0.75,
-          transform: `scale(${0.985 + ceremony.bezelWake * 0.015})`,
-        }}
+        style={{ opacity: 0, transform: 'scale(0.985)' }}
       >
         <svg
+          ref={speedSvgRef}
           viewBox="0 0 480 480"
           className="h-full max-h-[680px] w-full max-w-[680px] overflow-visible"
           role="img"
           aria-label={`Спидометр ${metrics.speedKmh} км/ч, температура ОЖ ${hasCoolantData ? `${metrics.coolantTempC} °C` : 'нет данных'}`}
         >
           <defs>
-            <filter id={id('needle-glow-l')} x="-35%" y="-35%" width="170%" height="170%">
-              <feGaussianBlur stdDeviation="3.2" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
             <linearGradient id={id('needle-body-l')} x1="0%" y1="50%" x2="100%" y2="50%">
-              <stop offset="0%" stopColor={accentCss} stopOpacity="0.88" />
-              <stop offset="68%" stopColor={coreCss} stopOpacity="0.98" />
+              <stop offset="0%" stopColor="var(--dial-accent)" stopOpacity="0.88" />
+              <stop offset="68%" stopColor="var(--dial-core)" stopOpacity="0.98" />
               <stop offset="100%" stopColor="#ffffff" stopOpacity="1" />
             </linearGradient>
           </defs>
@@ -1187,13 +2161,16 @@ export function DashDualDials({
           {/* Outer Ambient Ring Corona behind Metallic Bezel */}
           {glowEnabled && (
             <circle
+              ref={(el) => {
+                speedRefs.current.corona = el;
+              }}
               cx="240"
               cy="240"
               r="204"
               fill="none"
-              stroke={ambientCss}
+              stroke="var(--dial-ambient)"
               strokeWidth="6"
-              opacity={isDark ? (0.14 + mood.sportBlend * 0.18) * ceremony.bezelWake : 0.07}
+              opacity={0}
             />
           )}
 
@@ -1201,118 +2178,130 @@ export function DashDualDials({
           <DualDialChrome uid={uid} side="left" isDark={isDark} />
 
           {/* Curved LED Sweep Trail (Outer Scale Sector Fan behind needle) */}
-          {glowEnabled && speedTrailSegments.length > 0 && (
-            <g opacity={ceremony.scaleWake}>
-              {speedTrailSegments.map((seg) => (
+          {glowEnabled && (
+            <g
+              ref={(el) => {
+                speedRefs.current.trailGroup = el;
+              }}
+              opacity={0}
+            >
+              {TRAIL_INDICES.map((i) => (
                 <path
-                  key={`st-o-${seg.index}`}
-                  d={describeSvgArc(240, 240, 152, seg.startDeg, seg.endDeg)}
+                  key={`st-o-${i}`}
+                  ref={(el) => {
+                    speedRefs.current.trailOuter[i] = el;
+                  }}
+                  d={TRAIL_OUTER_D}
                   fill="none"
-                  stroke={accentCss}
-                  strokeWidth={62 * (0.72 + seg.widthFactor * 0.28)}
-                  opacity={seg.opacity * (isDark ? 0.14 : 0.08)}
+                  stroke="var(--dial-accent)"
+                  strokeWidth={62 * (0.72 + (TRAIL_WIDTH_FACTOR[i] ?? 1) * 0.28)}
+                  opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.14 : 0.08)}
+                  style={TRAIL_STYLE}
                 />
               ))}
-              {speedTrailSegments.map((seg) => (
+              {TRAIL_INDICES.map((i) => (
                 <path
-                  key={`st-r-${seg.index}`}
-                  d={describeSvgArc(240, 240, 186, seg.startDeg, seg.endDeg)}
+                  key={`st-r-${i}`}
+                  ref={(el) => {
+                    speedRefs.current.trailRim[i] = el;
+                  }}
+                  d={TRAIL_RIM_D}
                   fill="none"
-                  stroke={coreCss}
-                  strokeWidth={2.6 * seg.widthFactor}
+                  stroke="var(--dial-core)"
+                  strokeWidth={2.6 * (TRAIL_WIDTH_FACTOR[i] ?? 1)}
                   strokeLinecap="round"
-                  opacity={seg.opacity * (isDark ? 0.58 : 0.34)}
+                  opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.58 : 0.34)}
+                  style={TRAIL_STYLE}
                 />
               ))}
             </g>
           )}
 
           {/* Speed Scale Ticks with Localized Optical Needle Illumination */}
-          <g opacity={ceremony.scaleWake}>
-            {SPEED_TICKS.map((tick) => {
-              const lit = tick.val <= displaySpeedKmh + 0.5;
-              const proximity = computeScaleProximity(tick.deg, speedAngle, 12);
-              const baseOpacity = lit ? 0.92 : tick.isMajor ? 0.68 : 0.36;
-              const finalOpacity = Math.min(1, baseOpacity + proximity * 0.45);
-              return (
-                <g key={tick.val}>
-                  {glowEnabled && isDark && proximity > 0.22 && (
-                    <line
-                      x1={tick.p1.x}
-                      y1={tick.p1.y}
-                      x2={tick.p2.x}
-                      y2={tick.p2.y}
-                      stroke={accentCss}
-                      strokeWidth={tick.isMajor ? 6.2 : 3.4}
-                      strokeLinecap="round"
-                      opacity={proximity * 0.38}
-                    />
-                  )}
+          <g
+            ref={(el) => {
+              speedRefs.current.scaleGroup = el;
+            }}
+            opacity={0}
+          >
+            {SPEED_TICKS.map((tick, i) => (
+              <g key={tick.val}>
+                {glowEnabled && isDark && (
                   <line
+                    key="glow"
+                    ref={(el) => {
+                      speedRefs.current.tickGlow[i] = el;
+                    }}
                     x1={tick.p1.x}
                     y1={tick.p1.y}
                     x2={tick.p2.x}
                     y2={tick.p2.y}
-                    stroke={
-                      proximity > 0.52
-                        ? isDark
-                          ? '#ffffff'
-                          : accentCss
-                        : lit
-                          ? accentCss
-                          : 'var(--text-muted)'
-                    }
-                    strokeWidth={(tick.isMajor ? 2.4 : 1.15) + proximity * 0.65}
+                    stroke="var(--dial-accent)"
+                    strokeWidth={tick.isMajor ? 6.2 : 3.4}
                     strokeLinecap="round"
-                    opacity={finalOpacity}
+                    opacity={0}
+                    style={{ visibility: 'hidden' }}
                   />
-                </g>
-              );
-            })}
+                )}
+                <line
+                  key="main"
+                  ref={(el) => {
+                    speedRefs.current.tickMain[i] = el;
+                  }}
+                  x1={tick.p1.x}
+                  y1={tick.p1.y}
+                  x2={tick.p2.x}
+                  y2={tick.p2.y}
+                  stroke="var(--text-muted)"
+                  strokeWidth={tick.isMajor ? 2.4 : 1.15}
+                  strokeLinecap="round"
+                  opacity={0.5}
+                />
+              </g>
+            ))}
 
             {/* Major Speed Numerals (0..240) with Localized Needle Bleed Highlight */}
-            {SPEED_LABELS.map((item) => {
-              const lit = item.val <= displaySpeedKmh + 1;
-              const proximity = computeScaleProximity(item.deg, speedAngle, 11);
-              return (
-                <g key={item.val} style={customFontFallbackStyle}>
-                  {glowEnabled && isDark && proximity > 0.28 && (
-                    <text
-                      aria-hidden="true"
-                      x={item.pos.x}
-                      y={item.pos.y + 5}
-                      className="font-telemetry"
-                      fontSize={15 + proximity * 1.6}
-                      textAnchor="middle"
-                      fill={accentCss}
-                      opacity={proximity * 0.42}
-                      filter={`url(#${id('needle-glow-l')})`}
-                    >
-                      {item.val}
-                    </text>
-                  )}
+            {SPEED_LABELS.map((item, i) => (
+              <g key={item.val} style={customFontFallbackStyle}>
+                {glowEnabled && isDark && (
                   <text
+                    key="glow"
+                    aria-hidden="true"
+                    ref={(el) => {
+                      speedRefs.current.labelGlow[i] = el;
+                    }}
                     x={item.pos.x}
                     y={item.pos.y + 5}
                     className="font-telemetry"
-                    fontSize={15 + proximity * 1.4}
+                    fontSize="17"
                     textAnchor="middle"
-                    fill={
-                      proximity > 0.45
-                        ? isDark
-                          ? '#ffffff'
-                          : accentCss
-                        : lit
-                          ? 'var(--text-primary)'
-                          : 'var(--text-secondary)'
-                    }
-                    opacity={lit ? 0.96 : 0.62 + proximity * 0.38}
+                    fill="var(--dial-accent)"
+                    stroke="var(--dial-accent)"
+                    strokeWidth="1.3"
+                    strokeLinejoin="round"
+                    opacity={0}
+                    style={{ visibility: 'hidden' }}
                   >
                     {item.val}
                   </text>
-                </g>
-              );
-            })}
+                )}
+                <text
+                  key="main"
+                  ref={(el) => {
+                    speedRefs.current.labelMain[i] = el;
+                  }}
+                  x={item.pos.x}
+                  y={item.pos.y + 5}
+                  className="font-telemetry"
+                  fontSize="15"
+                  textAnchor="middle"
+                  fill="var(--text-secondary)"
+                  opacity={0.8}
+                >
+                  {item.val}
+                </text>
+              </g>
+            ))}
           </g>
 
           {/* Inner Recessed Track Ring & Layered Luminous Speed Arc */}
@@ -1330,58 +2319,74 @@ export function DashDualDials({
             strokeWidth="7.8"
             strokeLinecap="round"
           />
-          {displaySpeedRatio > 0.004 && (
-            <>
-              {glowEnabled && isDark && (
-                <path
-                  d={describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, speedAngle)}
-                  fill="none"
-                  stroke={accentCss}
-                  strokeWidth="18"
-                  strokeLinecap="round"
-                  opacity="0.18"
-                />
-              )}
-              <path
-                d={describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, speedAngle)}
-                fill="none"
-                stroke={accentCss}
-                strokeWidth="8"
-                strokeLinecap="round"
-                opacity={0.86}
-              />
-              {/* Brightened comet head along inner ring trailing the needle */}
-              {speedTrailSegments.map((seg) => (
-                <path
-                  key={`st-i-${seg.index}`}
-                  d={describeSvgArc(240, 240, 102, seg.startDeg, seg.endDeg)}
-                  fill="none"
-                  stroke={coreCss}
-                  strokeWidth={3.8 * seg.widthFactor}
-                  strokeLinecap="round"
-                  opacity={seg.opacity * (isDark ? 0.85 : 0.5)}
-                />
-              ))}
-            </>
+          {glowEnabled && isDark && (
+            <path
+              ref={(el) => {
+                speedRefs.current.innerGlow = el;
+              }}
+              d={ZERO_ARC_D}
+              fill="none"
+              stroke="var(--dial-accent)"
+              strokeWidth="18"
+              strokeLinecap="round"
+              opacity={0}
+            />
           )}
+          <path
+            ref={(el) => {
+              speedRefs.current.innerMain = el;
+            }}
+            d={ZERO_ARC_D}
+            fill="none"
+            stroke="var(--dial-accent)"
+            strokeWidth="8"
+            strokeLinecap="round"
+            opacity={0}
+          />
+          {/* Brightened comet head along inner ring trailing the needle */}
+          {TRAIL_INDICES.map((i) => (
+            <path
+              key={`st-i-${i}`}
+              ref={(el) => {
+                speedRefs.current.innerComets[i] = el;
+              }}
+              d={TRAIL_COMET_D}
+              fill="none"
+              stroke="var(--dial-core)"
+              strokeWidth={3.8 * (TRAIL_WIDTH_FACTOR[i] ?? 1)}
+              strokeLinecap="round"
+              opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.85 : 0.5)}
+              style={TRAIL_STYLE}
+            />
+          ))}
 
           {/* Physically Tangible GPU-Rotated Optical Needle Assembly */}
           <g
-            style={{
-              transform: `rotate(${speedAngle}deg)`,
-              transformOrigin: '240px 240px',
-              willChange: 'transform',
+            ref={(el) => {
+              speedRefs.current.needle = el;
             }}
-            opacity={ceremony.bezelWake}
+            style={{
+              transform: `rotate(${DUAL_DIAL_START_DEG}deg)`,
+              transformOrigin: '240px 240px',
+            }}
+            opacity={0}
           >
             {/* Soft optical bloom aura */}
             {glowEnabled && (
-              <path
-                d="M 332 234.5 L 427 238.5 L 427 241.5 L 332 245.5 Z"
-                fill={accentCss}
-                opacity={isDark ? 0.34 : 0.18}
-                filter={`url(#${id('needle-glow-l')})`}
-              />
+              <g fill="var(--dial-accent)">
+                <polygon
+                  points="330.5,228.8 428,235.8 428,244.2 330.5,251.2"
+                  opacity={isDark ? 0.1 : 0.06}
+                />
+                <polygon
+                  points="331.2,231.6 427.5,237.3 427.5,242.7 331.2,248.4"
+                  opacity={isDark ? 0.16 : 0.09}
+                />
+                <polygon
+                  points="332,234.5 427,238.5 427,241.5 332,245.5"
+                  opacity={isDark ? 0.24 : 0.12}
+                />
+              </g>
             )}
             {/* Tapered polycarbonate needle blade */}
             <polygon
@@ -1400,14 +2405,26 @@ export function DashDualDials({
               opacity={isDark ? 0.96 : 0.78}
             />
             {/* Glowing pivot collar seated on inner ring */}
-            <circle cx="342" cy="240" r="6.5" fill={accentCss} opacity={isDark ? 0.35 : 0.2} />
-            <circle cx="342" cy="240" r="3.4" fill={coreCss} />
+            <circle
+              cx="342"
+              cy="240"
+              r="6.5"
+              fill="var(--dial-accent)"
+              opacity={isDark ? 0.35 : 0.2}
+            />
+            <circle cx="342" cy="240" r="3.4" fill="var(--dial-core)" />
             <circle cx="342" cy="240" r="1.5" fill="#ffffff" />
           </g>
 
           {/* Center Speed Digital Readout (0.2s glance legibility, tabular-nums) */}
-          <g opacity={0.35 + ceremony.centerReveal * 0.65}>
+          <g
+            ref={(el) => {
+              speedRefs.current.centerGroup = el;
+            }}
+            opacity={0}
+          >
             <text
+              ref={speedValueRef}
               x="240"
               y="256"
               className="font-telemetry tabular-nums"
@@ -1417,7 +2434,7 @@ export function DashDualDials({
               letterSpacing="-0.02em"
               style={
                 isDark
-                  ? { textShadow: `0 0 26px ${rgbToCss(mood.ambientRgb, 0.2)}` }
+                  ? { textShadow: '0 0 26px var(--dial-ambient-20)' }
                   : undefined
               }
             >
@@ -1440,36 +2457,31 @@ export function DashDualDials({
           <DualDialSapphireGlass uid={uid} side="left" isDark={isDark} />
 
           {/* Outer Lower-Left Recessed OEM Coolant Sub-Gauge */}
-          {hasCoolantData ? (
-            <DualThermalArc
-              uid={uid}
-              kind="coolant"
-              smoothedTempC={visual.coolantTempC}
-              displayTempC={metrics.coolantTempC}
-              warnC={settings.coolantWarnC}
-              reveal={ceremony.thermalReveal}
-              isDark={isDark}
-              glowEnabled={glowEnabled}
-              readoutFontStyle={customFontFallbackStyle}
-            />
-          ) : (
-            <StandbyDualThermalArc
-              uid={uid}
-              kind="coolant"
-              reveal={ceremony.thermalReveal}
-              isDark={isDark}
-              readoutFontStyle={customFontFallbackStyle}
-            />
-          )}
+          <ThermalArcSlot
+            uid={uid}
+            kind="coolant"
+            enabled={hasCoolantData}
+            initialTempC={Number.isFinite(telemetry.coolantTempC) ? telemetry.coolantTempC : 0}
+            initialDisplayTempC={
+              Number.isFinite(telemetry.coolantTempC) ? metrics.coolantTempC : 0
+            }
+            initialReveal={skipCeremonyRef.current ? 1 : 0}
+            warnC={settings.coolantWarnC}
+            isDark={isDark}
+            glowEnabled={glowEnabled}
+            readoutFontStyle={customFontFallbackStyle}
+            handleRef={coolantHandleRef}
+          />
         </svg>
       </div>
 
       {/* CENTER VERTICAL TELEMETRY COLUMN */}
       <div
+        ref={centerColRef}
         className="relative z-10 flex h-full max-h-[620px] flex-col justify-between overflow-hidden rounded-[22px] px-4 py-3.5 text-center md:px-5 md:py-4 [@media(max-height:640px)]:px-3.5 [@media(max-height:640px)]:py-2"
         style={{
-          opacity: ceremony.centerReveal,
-          transform: `translateY(${(1 - ceremony.centerReveal) * 10}px)`,
+          opacity: 0,
+          transform: 'translateY(10px)',
           background: isDark
             ? 'radial-gradient(ellipse 96% 64% at 50% 42%, rgba(20, 29, 44, 0.76) 0%, rgba(11, 16, 26, 0.86) 56%, rgba(6, 9, 15, 0.94) 100%)'
             : 'radial-gradient(ellipse 96% 64% at 50% 42%, rgba(248, 251, 255, 0.92) 0%, rgba(232, 239, 248, 0.94) 58%, rgba(215, 225, 238, 0.96) 100%)',
@@ -1498,7 +2510,7 @@ export function DashDualDials({
           className="pointer-events-none absolute inset-x-7 top-0 h-px"
           style={{
             background: isDark
-              ? `linear-gradient(90deg, transparent 0%, ${glassDividerColor} 28%, rgba(226, 238, 255, 0.36) 50%, ${glassDividerColor} 72%, transparent 100%)`
+              ? `linear-gradient(90deg, transparent 0%, var(--dial-divider) 28%, rgba(226, 238, 255, 0.36) 50%, var(--dial-divider) 72%, transparent 100%)`
               : 'linear-gradient(90deg, transparent 0%, rgba(100, 116, 139, 0.28) 26%, rgba(255, 255, 255, 0.95) 50%, rgba(100, 116, 139, 0.28) 74%, transparent 100%)',
           }}
         />
@@ -1507,7 +2519,7 @@ export function DashDualDials({
           className="pointer-events-none absolute inset-x-7 bottom-0 h-px"
           style={{
             background: isDark
-              ? `linear-gradient(90deg, transparent 0%, ${glassDividerColor} 28%, rgba(226, 238, 255, 0.22) 50%, ${glassDividerColor} 72%, transparent 100%)`
+              ? `linear-gradient(90deg, transparent 0%, var(--dial-divider) 28%, rgba(226, 238, 255, 0.22) 50%, var(--dial-divider) 72%, transparent 100%)`
               : 'linear-gradient(90deg, transparent 0%, rgba(100, 116, 139, 0.24) 26%, rgba(71, 85, 105, 0.32) 50%, rgba(100, 116, 139, 0.24) 74%, transparent 100%)',
           }}
         />
@@ -1527,7 +2539,7 @@ export function DashDualDials({
           className="pointer-events-none absolute inset-y-6 left-[1.5px] hidden w-px md:block"
           style={{
             background: isDark
-              ? `linear-gradient(180deg, transparent 0%, ${glassDividerColor} 16%, rgba(226, 238, 255, 0.44) 50%, ${glassDividerColor} 84%, transparent 100%)`
+              ? `linear-gradient(180deg, transparent 0%, var(--dial-divider) 16%, rgba(226, 238, 255, 0.44) 50%, var(--dial-divider) 84%, transparent 100%)`
               : 'linear-gradient(180deg, transparent 0%, rgba(255, 255, 255, 0.72) 16%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.72) 84%, transparent 100%)',
           }}
         />
@@ -1556,7 +2568,7 @@ export function DashDualDials({
           className="pointer-events-none absolute inset-y-6 right-[1.5px] hidden w-px md:block"
           style={{
             background: isDark
-              ? `linear-gradient(180deg, transparent 0%, ${glassDividerColor} 16%, rgba(226, 238, 255, 0.44) 50%, ${glassDividerColor} 84%, transparent 100%)`
+              ? `linear-gradient(180deg, transparent 0%, var(--dial-divider) 16%, rgba(226, 238, 255, 0.44) 50%, var(--dial-divider) 84%, transparent 100%)`
               : 'linear-gradient(180deg, transparent 0%, rgba(255, 255, 255, 0.72) 16%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.72) 84%, transparent 100%)',
           }}
         />
@@ -1579,10 +2591,8 @@ export function DashDualDials({
               aria-hidden="true"
               className="dual-gear-flare pointer-events-none absolute top-1/2 left-1/2 h-16 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full"
               style={{
-                background: `radial-gradient(ellipse at center, ${rgbToCss(
-                  telemetry.selector === 'R' ? mood.rubyRgb : mood.ambientRgb,
-                  isDark ? 0.55 : 0.26,
-                )} 0%, transparent 72%)`,
+                background:
+                  'radial-gradient(ellipse at center, var(--dial-flare-color) 0%, transparent 72%)',
               }}
             />
           )}
@@ -1598,18 +2608,11 @@ export function DashDualDials({
                 ? 'var(--text-muted)'
                 : telemetry.selector === 'R'
                   ? gearTone.colorVar
-                  : mood.isShiftPulseActive
-                    ? rubyCss
-                    : 'var(--text-primary)',
+                  : 'var(--dial-gear-color)',
               textShadow: !hasSelectorData
                 ? undefined
                 : isDark
-                  ? `0 4px 12px rgba(0, 0, 0, 0.72), 0 0 24px ${rgbToCss(
-                      telemetry.selector === 'R' || mood.isShiftPulseActive
-                        ? mood.rubyRgb
-                        : mood.ambientRgb,
-                      0.32,
-                    )}`
+                  ? '0 4px 12px rgba(0, 0, 0, 0.72), 0 0 24px var(--dial-gear-glow)'
                   : '0 2px 6px rgba(15, 23, 42, 0.18), 0 1px 0 rgba(255, 255, 255, 0.9)',
             }}
           >
@@ -1639,25 +2642,18 @@ export function DashDualDials({
                       ? 'linear-gradient(180deg, rgba(16, 24, 38, 0.96) 0%, rgba(11, 17, 28, 0.98) 100%)'
                       : 'linear-gradient(180deg, rgba(229, 238, 248, 0.96) 0%, rgba(246, 250, 255, 0.98) 100%)',
                     boxShadow: isDark
-                      ? `inset 0 2px 5px rgba(0, 0, 0, 0.78), inset 0 0 0 1px ${rgbToCss(
-                          telemetry.selector === 'R' ? mood.rubyRgb : mood.ambientRgb,
-                          0.38,
-                        )}, 0 1px 0 rgba(226, 238, 255, 0.08)`
-                      : `inset 0 1.5px 3.5px rgba(15, 23, 42, 0.16), inset 0 0 0 1px ${rgbToCss(
-                          telemetry.selector === 'R' ? mood.rubyRgb : mood.ambientRgb,
-                          0.36,
-                        )}, 0 1px 0 rgba(255, 255, 255, 0.92)`,
+                      ? 'inset 0 2px 5px rgba(0, 0, 0, 0.78), inset 0 0 0 1px var(--dial-selector-glow), 0 1px 0 rgba(226, 238, 255, 0.08)'
+                      : 'inset 0 1.5px 3.5px rgba(15, 23, 42, 0.16), inset 0 0 0 1px var(--dial-selector-glow), 0 1px 0 rgba(255, 255, 255, 0.92)',
                   }}
                 >
                   {/* Crisp luminous bottom bar inside active tile */}
                   <span
                     className="absolute bottom-[2px] left-1/2 h-[2.5px] w-5 -translate-x-1/2 rounded-full"
                     style={{
-                      backgroundColor:
-                        telemetry.selector === 'D' ? accentCss : gearTone.colorVar,
+                      backgroundColor: activeTileAccent,
                       boxShadow: isDark
-                        ? `0 0 8px ${telemetry.selector === 'D' ? accentCss : gearTone.colorVar}, 0 -1px 4px ${telemetry.selector === 'D' ? accentCss : gearTone.colorVar}`
-                        : `0 0 5px color-mix(in srgb, ${telemetry.selector === 'D' ? accentCss : gearTone.colorVar} 50%, transparent)`,
+                        ? `0 0 8px ${activeTileAccent}, 0 -1px 4px ${activeTileAccent}`
+                        : `0 0 5px color-mix(in srgb, ${activeTileAccent} 50%, transparent)`,
                     }}
                   />
                 </div>
@@ -1699,7 +2695,7 @@ export function DashDualDials({
             className="h-px w-full"
             style={{
               background: isDark
-                ? `linear-gradient(90deg, transparent 0%, ${glassDividerColor} 24%, rgba(226, 238, 255, 0.34) 50%, ${glassDividerColor} 76%, transparent 100%)`
+                ? `linear-gradient(90deg, transparent 0%, var(--dial-divider) 24%, rgba(226, 238, 255, 0.34) 50%, var(--dial-divider) 76%, transparent 100%)`
                 : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.76) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.76) 76%, transparent 100%)',
             }}
           />
@@ -1711,14 +2707,11 @@ export function DashDualDials({
             НАГРУЗКА
           </span>
           <span
+            ref={loadValueRef}
             data-testid="dual-dials-load-value"
             className="font-telemetry tabular-nums text-[2rem] leading-none md:text-[2.2rem] [@media(max-height:640px)]:text-[1.75rem]"
             style={{
-              color: !hasLoadData
-                ? 'var(--text-muted)'
-                : metrics.loadTone === 'normal'
-                  ? 'var(--text-primary)'
-                  : loadColor,
+              color: 'var(--dial-load-text-color, var(--text-primary))',
               textShadow: !hasLoadData
                 ? undefined
                 : isDark
@@ -1768,41 +2761,35 @@ export function DashDualDials({
               />
 
               {/* Volumetric illuminated gradient fill + crisp luminous leading cap */}
-              {(() => {
-                const loadRatio = hasLoadData
-                  ? Math.max(0, (visual.loadPct * ceremony.centerReveal) / 100)
-                  : 0;
-                const loadPctClamped = Math.min(100, loadRatio * 100);
-                return (
-                  <div
-                    className="relative h-full overflow-hidden rounded-full"
-                    style={{
-                      width: loadRatio > 0.002 ? `max(9px, ${loadPctClamped.toFixed(2)}%)` : '0%',
-                      opacity: loadRatio > 0.002 ? 1 : 0,
-                      backgroundImage: isDark
-                        ? `linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 46%, rgba(0, 0, 0, 0.3) 100%), linear-gradient(90deg, color-mix(in srgb, ${loadColor} 66%, #07111f) 0%, ${loadColor} 74%, color-mix(in srgb, ${loadColor} 76%, #ffffff) 100%)`
-                        : `linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.05) 50%, rgba(15, 23, 42, 0.16) 100%), linear-gradient(90deg, color-mix(in srgb, ${loadColor} 78%, #0f172a) 0%, ${loadColor} 78%, color-mix(in srgb, ${loadColor} 82%, #ffffff) 100%)`,
-                      boxShadow:
-                        isDark && glowEnabled
-                          ? `0 0 12px ${loadColor}, inset 0 1px 0 rgba(255, 255, 255, 0.38)`
-                          : 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
-                    }}
-                  >
-                    {/* Crisp luminous optical leading edge */}
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-[1px] right-[1px] bottom-[1px] w-[3px] rounded-full"
-                      style={{
-                        backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.92)',
-                        opacity: loadRatio > 0.04 ? (isDark ? 0.94 : 0.85) : 0.65,
-                        boxShadow: isDark
-                          ? `0 0 8px #ffffff, 0 0 10px ${loadColor}`
-                          : '0 0 4px rgba(255, 255, 255, 0.9)',
-                      }}
-                    />
-                  </div>
-                );
-              })()}
+              <div
+                ref={loadBarFillRef}
+                className="relative h-full overflow-hidden rounded-full"
+                style={{
+                  width: '0%',
+                  opacity: 0,
+                  backgroundImage: isDark
+                    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 46%, rgba(0, 0, 0, 0.3) 100%), linear-gradient(90deg, color-mix(in srgb, var(--dial-load-color) 66%, #07111f) 0%, var(--dial-load-color) 74%, color-mix(in srgb, var(--dial-load-color) 76%, #ffffff) 100%)'
+                    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.05) 50%, rgba(15, 23, 42, 0.16) 100%), linear-gradient(90deg, color-mix(in srgb, var(--dial-load-color) 78%, #0f172a) 0%, var(--dial-load-color) 78%, color-mix(in srgb, var(--dial-load-color) 82%, #ffffff) 100%)',
+                  boxShadow:
+                    isDark && glowEnabled
+                      ? '0 0 12px var(--dial-load-color), inset 0 1px 0 rgba(255, 255, 255, 0.38)'
+                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
+                }}
+              >
+                {/* Crisp luminous optical leading edge */}
+                <span
+                  ref={loadBarCapRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-[1px] right-[1px] bottom-[1px] w-[3px] rounded-full"
+                  style={{
+                    backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.92)',
+                    opacity: 0.65,
+                    boxShadow: isDark
+                      ? '0 0 8px #ffffff, 0 0 10px var(--dial-load-color)'
+                      : '0 0 4px rgba(255, 255, 255, 0.9)',
+                  }}
+                />
+              </div>
             </div>
 
             {/* Delicate engraved graduation micro-ticks echoing main dials */}
@@ -1849,7 +2836,7 @@ export function DashDualDials({
             className="h-px w-full"
             style={{
               background: isDark
-                ? `linear-gradient(90deg, transparent 0%, ${glassDividerColor} 24%, rgba(226, 238, 255, 0.34) 50%, ${glassDividerColor} 76%, transparent 100%)`
+                ? `linear-gradient(90deg, transparent 0%, var(--dial-divider) 24%, rgba(226, 238, 255, 0.34) 50%, var(--dial-divider) 76%, transparent 100%)`
                 : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.76) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.76) 76%, transparent 100%)',
             }}
           />
@@ -1893,10 +2880,11 @@ export function DashDualDials({
 
           <div className="flex items-baseline justify-center gap-1.5">
             <span
+              ref={voltageValueRef}
               data-testid="dual-dials-voltage-value"
               className="font-telemetry tabular-nums text-[1.95rem] leading-none md:text-[2.15rem] [@media(max-height:640px)]:text-[1.75rem]"
               style={{
-                color: voltageColor,
+                color: 'var(--dial-voltage-color, var(--text-muted))',
                 textShadow: !hasVoltageData
                   ? undefined
                   : isDark
@@ -1925,24 +2913,19 @@ export function DashDualDials({
               aria-hidden="true"
               className="h-1.5 w-1.5 shrink-0 rounded-full"
               style={{
-                backgroundColor: voltageDotColor,
+                backgroundColor: 'var(--dial-voltage-dot, var(--text-muted))',
                 boxShadow: !hasVoltageData
                   ? undefined
                   : isDark
-                    ? `0 0 7px ${voltageDotColor}`
-                    : `0 0 0 1.5px color-mix(in srgb, ${voltageDotColor} 22%, transparent)`,
+                    ? '0 0 7px var(--dial-voltage-dot)'
+                    : '0 0 0 1.5px color-mix(in srgb, var(--dial-voltage-dot) 22%, transparent)',
               }}
             />
             <span
+              ref={voltageStatusRef}
               className="font-ui text-xs font-medium tracking-[0.01em]"
               style={{
-                color: !hasVoltageData
-                  ? 'var(--text-muted)'
-                  : metrics.voltageStatus.level === 'normal'
-                    ? isDark
-                      ? 'rgba(182, 198, 220, 0.86)'
-                      : 'rgba(51, 65, 85, 0.88)'
-                    : voltageColor,
+                color: 'var(--dial-voltage-status-color, var(--text-muted))',
               }}
             >
               {voltageStatusLabel}
@@ -1964,7 +2947,7 @@ export function DashDualDials({
             className="h-px w-full"
             style={{
               background: isDark
-                ? `linear-gradient(90deg, transparent 0%, ${glassDividerColor} 24%, rgba(226, 238, 255, 0.34) 50%, ${glassDividerColor} 76%, transparent 100%)`
+                ? `linear-gradient(90deg, transparent 0%, var(--dial-divider) 24%, rgba(226, 238, 255, 0.34) 50%, var(--dial-divider) 76%, transparent 100%)`
                 : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.76) 24%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.76) 76%, transparent 100%)',
             }}
           />
@@ -2007,6 +2990,7 @@ export function DashDualDials({
 
           <div className="flex items-baseline justify-center gap-1.5">
             <span
+              ref={hoursValueRef}
               className="font-telemetry tabular-nums text-[1.95rem] leading-none text-[var(--text-primary)] md:text-[2.15rem] [@media(max-height:640px)]:text-[1.75rem]"
               style={{
                 textShadow: isDark
@@ -2063,57 +3047,45 @@ export function DashDualDials({
                 }}
               />
 
-              {(() => {
-                const hoursRatio = Math.max(
-                  0,
-                  Math.min(1, (metrics.engineHoursPct * ceremony.centerReveal) / 100),
-                );
-                const hoursPctClamped = hoursRatio * 100;
-                const isMicroFill = hoursRatio <= 0.06;
-                return (
-                  <div
-                    className="relative h-full overflow-hidden rounded-full transition-[width,opacity] duration-300 ease-out"
-                    style={{
-                      width:
-                        hoursRatio > 0.0005
-                          ? `max(9px, ${hoursPctClamped.toFixed(2)}%)`
-                          : '0%',
-                      opacity: hoursRatio > 0.0005 ? 1 : 0,
-                      backgroundImage: isDark
-                        ? `linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.28) 100%), linear-gradient(90deg, color-mix(in srgb, ${hoursColor} 68%, #07111f) 0%, ${hoursColor} 76%, color-mix(in srgb, ${hoursColor} 78%, #ffffff) 100%)`
-                        : `linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(15, 23, 42, 0.16) 100%), linear-gradient(90deg, color-mix(in srgb, ${hoursColor} 78%, #0f172a) 0%, ${hoursColor} 78%, color-mix(in srgb, ${hoursColor} 82%, #ffffff) 100%)`,
-                      boxShadow:
-                        isDark && glowEnabled
-                          ? `0 0 10px ${hoursColor}, inset 0 1px 0 rgba(255, 255, 255, 0.38)`
-                          : 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
-                    }}
-                  >
-                    {isMicroFill ? (
-                      /* Crisp centered specular pinpoint when rendered as a compact luminous bead */
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 left-1/2 h-[3px] w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full"
-                        style={{
-                          backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.94)',
-                          boxShadow: isDark ? `0 0 5px #ffffff` : undefined,
-                        }}
-                      />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[1px] right-[1px] bottom-[1px] w-[3px] rounded-full"
-                        style={{
-                          backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.92)',
-                          opacity: isDark ? 0.92 : 0.82,
-                          boxShadow: isDark
-                            ? `0 0 7px #ffffff, 0 0 9px ${hoursColor}`
-                            : '0 0 4px rgba(255, 255, 255, 0.9)',
-                        }}
-                      />
-                    )}
-                  </div>
-                );
-              })()}
+              <div
+                ref={hoursBarFillRef}
+                className="relative h-full overflow-hidden rounded-full transition-[width,opacity] duration-300 ease-out"
+                style={{
+                  width: '0%',
+                  opacity: 0,
+                  backgroundImage: isDark
+                    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.28) 100%), linear-gradient(90deg, color-mix(in srgb, var(--dial-hours-color, var(--accent)) 68%, #07111f) 0%, var(--dial-hours-color, var(--accent)) 76%, color-mix(in srgb, var(--dial-hours-color, var(--accent)) 78%, #ffffff) 100%)'
+                    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(15, 23, 42, 0.16) 100%), linear-gradient(90deg, color-mix(in srgb, var(--dial-hours-color, var(--accent)) 78%, #0f172a) 0%, var(--dial-hours-color, var(--accent)) 78%, color-mix(in srgb, var(--dial-hours-color, var(--accent)) 82%, #ffffff) 100%)',
+                  boxShadow:
+                    isDark && glowEnabled
+                      ? '0 0 10px var(--dial-hours-color, var(--accent)), inset 0 1px 0 rgba(255, 255, 255, 0.38)'
+                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
+                }}
+              >
+                <span
+                  ref={hoursBeadRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 left-1/2 h-[3px] w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+                  style={{
+                    display: 'none',
+                    backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.94)',
+                    boxShadow: isDark ? '0 0 5px #ffffff' : undefined,
+                  }}
+                />
+                <span
+                  ref={hoursCapRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-[1px] right-[1px] bottom-[1px] w-[3px] rounded-full"
+                  style={{
+                    display: 'none',
+                    backgroundColor: isDark ? '#ffffff' : 'rgba(255, 255, 255, 0.92)',
+                    opacity: isDark ? 0.92 : 0.82,
+                    boxShadow: isDark
+                      ? '0 0 7px #ffffff, 0 0 9px var(--dial-hours-color, var(--accent))'
+                      : '0 0 4px rgba(255, 255, 255, 0.9)',
+                  }}
+                />
+              </div>
             </div>
 
             {/* Delicate engraved graduation micro-ticks echoing main dials */}
@@ -2159,41 +3131,39 @@ export function DashDualDials({
 
       {/* RIGHT CIRCULAR DIAL: RPM + ATF OUTER ARC */}
       <div
+        ref={rpmWrapRef}
         className="relative z-10 flex h-full min-h-0 items-center justify-center"
-        style={{
-          opacity: 0.25 + ceremony.bezelWake * 0.75,
-          transform: `scale(${0.985 + ceremony.bezelWake * 0.015})`,
-        }}
+        style={{ opacity: 0, transform: 'scale(0.985)' }}
       >
         <svg
+          ref={rpmSvgRef}
           viewBox="0 0 480 480"
           className="h-full max-h-[680px] w-full max-w-[680px] overflow-visible"
           role="img"
           aria-label={`Тахометр ${metrics.rpm} об/мин, температура АКПП ${hasAtfData ? `${metrics.atfTempC} °C` : 'нет данных'}`}
         >
           <defs>
-            <filter id={id('needle-glow-r')} x="-35%" y="-35%" width="170%" height="170%">
-              <feGaussianBlur stdDeviation="3.2" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
             <linearGradient id={id('needle-body-r')} x1="0%" y1="50%" x2="100%" y2="50%">
-              <stop offset="0%" stopColor={rpmPointerCss} stopOpacity="0.9" />
-              <stop offset="68%" stopColor={coreCss} stopOpacity="0.98" />
+              <stop offset="0%" stopColor="var(--dial-rpm-pointer)" stopOpacity="0.9" />
+              <stop offset="68%" stopColor="var(--dial-core)" stopOpacity="0.98" />
               <stop offset="100%" stopColor="#ffffff" stopOpacity="1" />
             </linearGradient>
             <radialGradient id={id('ruby-sector')} cx="62%" cy="66%" r="54%">
               <stop
+                ref={(el) => {
+                  rpmRefs.current.rubyStop0 = el;
+                }}
                 offset="0%"
-                stopColor={rubyCss}
-                stopOpacity={(isDark ? 0.36 : 0.22) + mood.redlineProximity * 0.3}
+                stopColor="var(--dial-ruby)"
+                stopOpacity={0}
               />
               <stop
+                ref={(el) => {
+                  rpmRefs.current.rubyStop1 = el;
+                }}
                 offset="65%"
                 stopColor={isDark ? '#881337' : '#be123c'}
-                stopOpacity={(isDark ? 0.2 : 0.1) + mood.redlineProximity * 0.22}
+                stopOpacity={0}
               />
               <stop offset="100%" stopColor="#4c0519" stopOpacity="0.04" />
             </radialGradient>
@@ -2202,19 +3172,16 @@ export function DashDualDials({
           {/* Outer Ambient Ring Corona + Restrained OEM Shift-Light Pulse */}
           {glowEnabled && (
             <circle
+              ref={(el) => {
+                rpmRefs.current.corona = el;
+              }}
               cx="240"
               cy="240"
               r="204"
               fill="none"
-              stroke={mood.isShiftPulseActive ? rubyCss : ambientCss}
-              strokeWidth={mood.isShiftPulseActive ? 8 : 6}
-              opacity={
-                isDark
-                  ? (0.14 + mood.sportBlend * 0.18 + mood.shiftLightIntensity * 0.24) *
-                    ceremony.bezelWake
-                  : 0.08
-              }
-              className={mood.isShiftPulseActive ? 'dual-shift-pulse' : undefined}
+              stroke="var(--dial-ambient)"
+              strokeWidth="6"
+              opacity={0}
             />
           )}
 
@@ -2222,7 +3189,12 @@ export function DashDualDials({
           <DualDialChrome uid={uid} side="right" isDark={isDark} />
 
           {/* Deep Ruby Redline Sector (6.5..8.0 with intensified 7.0..8.0 core) */}
-          <g opacity={ceremony.scaleWake}>
+          <g
+            ref={(el) => {
+              rpmRefs.current.rubyGroup = el;
+            }}
+            opacity={0}
+          >
             {/* Base ruby transition sector 6.5..8.0 */}
             <path
               d={describeSvgArc(240, 240, 154, REDLINE_START_DEG, DUAL_DIAL_END_DEG)}
@@ -2232,186 +3204,180 @@ export function DashDualDials({
             />
             {/* Concentrated 7.0..8.0 deep ruby glow */}
             <path
+              ref={(el) => {
+                rpmRefs.current.redlineDeep = el;
+              }}
               d={describeSvgArc(240, 240, 155, DEEP_REDLINE_START_DEG, DUAL_DIAL_END_DEG)}
               fill="none"
-              stroke={rubyCss}
+              stroke="var(--dial-ruby)"
               strokeWidth="62"
-              opacity={(isDark ? 0.12 : 0.08) + mood.redlineProximity * (isDark ? 0.26 : 0.14)}
+              opacity={0}
             />
             {/* Crisp illuminated ruby perimeter arc along 7..8 */}
             <path
+              ref={(el) => {
+                rpmRefs.current.redlinePerimeter = el;
+              }}
               d={describeSvgArc(240, 240, 187.5, DEEP_REDLINE_START_DEG, DUAL_DIAL_END_DEG)}
               fill="none"
-              stroke={rubyCss}
-              strokeWidth={2.2 + mood.redlineProximity * 1.4}
+              stroke="var(--dial-ruby)"
+              strokeWidth="2.2"
               strokeLinecap="round"
-              opacity={0.62 + mood.redlineProximity * 0.38}
-              filter={
-                glowEnabled && isDark && mood.redlineProximity > 0.35
-                  ? `url(#${id('needle-glow-r')})`
-                  : undefined
-              }
+              opacity={0.62}
             />
           </g>
 
           {/* Curved LED Sweep Trail (Outer Scale Fan behind RPM needle) */}
-          {glowEnabled && rpmTrailSegments.length > 0 && (
-            <g opacity={ceremony.scaleWake}>
-              {rpmTrailSegments.map((seg) => (
+          {glowEnabled && (
+            <g
+              ref={(el) => {
+                rpmRefs.current.trailGroup = el;
+              }}
+              opacity={0}
+            >
+              {TRAIL_INDICES.map((i) => (
                 <path
-                  key={`rt-o-${seg.index}`}
-                  d={describeSvgArc(240, 240, 152, seg.startDeg, seg.endDeg)}
+                  key={`rt-o-${i}`}
+                  ref={(el) => {
+                    rpmRefs.current.trailOuter[i] = el;
+                  }}
+                  d={TRAIL_OUTER_D}
                   fill="none"
-                  stroke={rpmPointerCss}
-                  strokeWidth={62 * (0.72 + seg.widthFactor * 0.28)}
-                  opacity={seg.opacity * (isDark ? 0.15 : 0.08)}
+                  stroke="var(--dial-rpm-pointer)"
+                  strokeWidth={62 * (0.72 + (TRAIL_WIDTH_FACTOR[i] ?? 1) * 0.28)}
+                  opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.15 : 0.08)}
+                  style={TRAIL_STYLE}
                 />
               ))}
-              {rpmTrailSegments.map((seg) => (
+              {TRAIL_INDICES.map((i) => (
                 <path
-                  key={`rt-r-${seg.index}`}
-                  d={describeSvgArc(240, 240, 186, seg.startDeg, seg.endDeg)}
+                  key={`rt-r-${i}`}
+                  ref={(el) => {
+                    rpmRefs.current.trailRim[i] = el;
+                  }}
+                  d={TRAIL_RIM_D}
                   fill="none"
-                  stroke={coreCss}
-                  strokeWidth={2.6 * seg.widthFactor}
+                  stroke="var(--dial-core)"
+                  strokeWidth={2.6 * (TRAIL_WIDTH_FACTOR[i] ?? 1)}
                   strokeLinecap="round"
-                  opacity={seg.opacity * (isDark ? 0.6 : 0.34)}
+                  opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.6 : 0.34)}
+                  style={TRAIL_STYLE}
                 />
               ))}
             </g>
           )}
 
           {/* Minor & Major RPM Ticks (0..8 step 0.2) with Proximity Illumination */}
-          <g opacity={ceremony.scaleWake}>
-            {RPM_TICKS.map((tick) => {
-              const lit = tick.val <= displayRpmK + 0.04;
-              const proximity = computeScaleProximity(tick.deg, rpmAngle, 17);
-              const baseStroke = tick.isRed
-                ? rubyCss
-                : lit
-                  ? accentCss
-                  : 'var(--text-muted)';
-              const baseOpacity =
-                lit || tick.isRed ? 0.92 : tick.isMajor ? 0.7 : 0.38;
-
-              return (
-                <g key={tick.i}>
-                  {glowEnabled &&
-                    isDark &&
-                    (proximity > 0.22 || (tick.isDeepRed && mood.redlineProximity > 0.35)) && (
-                      <line
-                        x1={tick.p1.x}
-                        y1={tick.p1.y}
-                        x2={tick.p2.x}
-                        y2={tick.p2.y}
-                        stroke={tick.isRed ? rubyCss : accentCss}
-                        strokeWidth={tick.isMajor ? 6.4 : 3.4}
-                        strokeLinecap="round"
-                        opacity={Math.max(
-                          proximity * 0.42,
-                          tick.isDeepRed ? mood.redlineProximity * 0.35 : 0,
-                        )}
-                      />
-                    )}
+          <g
+            ref={(el) => {
+              rpmRefs.current.scaleGroup = el;
+            }}
+            opacity={0}
+          >
+            {RPM_TICKS.map((tick, i) => (
+              <g key={tick.i}>
+                {glowEnabled && isDark && (
                   <line
+                    key="glow"
+                    ref={(el) => {
+                      rpmRefs.current.tickGlow[i] = el;
+                    }}
                     x1={tick.p1.x}
                     y1={tick.p1.y}
                     x2={tick.p2.x}
                     y2={tick.p2.y}
-                    stroke={
-                      proximity > 0.52
-                        ? isDark
-                          ? '#ffffff'
-                          : rpmPointerCss
-                        : baseStroke
-                    }
-                    strokeWidth={(tick.isMajor ? 2.6 : 1.15) + proximity * 0.7}
+                    stroke={tick.isRed ? 'var(--dial-ruby)' : 'var(--dial-accent)'}
+                    strokeWidth={tick.isMajor ? 6.4 : 3.4}
                     strokeLinecap="round"
-                    opacity={Math.min(1, baseOpacity + proximity * 0.45)}
+                    opacity={0}
+                    style={{ visibility: 'hidden' }}
                   />
-                </g>
-              );
-            })}
+                )}
+                <line
+                  key="main"
+                  ref={(el) => {
+                    rpmRefs.current.tickMain[i] = el;
+                  }}
+                  x1={tick.p1.x}
+                  y1={tick.p1.y}
+                  x2={tick.p2.x}
+                  y2={tick.p2.y}
+                  stroke="var(--text-muted)"
+                  strokeWidth={tick.isMajor ? 2.6 : 1.15}
+                  strokeLinecap="round"
+                  opacity={0.5}
+                />
+              </g>
+            ))}
 
             {/* Major RPM Numerals 0..8 with Localized Optical Illumination */}
-            {RPM_LABELS.map((item) => {
-              const lit = item.val <= displayRpmK + 0.08;
-              const proximity = computeScaleProximity(item.deg, rpmAngle, 23);
-              const rubyBoost = item.isRed ? mood.redlineProximity : 0;
-
-              return (
-                <g key={item.val} style={customFontFallbackStyle}>
-                  {glowEnabled && isDark && (proximity > 0.24 || rubyBoost > 0.25) && (
-                    <text
-                      aria-hidden="true"
-                      x={item.pos.x}
-                      y={item.pos.y + 7}
-                      className="font-telemetry"
-                      fontSize={24 + proximity * 1.8}
-                      textAnchor="middle"
-                      fill={item.isRed ? rubyCss : accentCss}
-                      opacity={Math.max(proximity * 0.48, rubyBoost * 0.55)}
-                      filter={`url(#${id('needle-glow-r')})`}
-                    >
-                      {item.val}
-                    </text>
-                  )}
+            {RPM_LABELS.map((item, i) => (
+              <g key={item.val} style={customFontFallbackStyle}>
+                {glowEnabled && isDark && (
                   <text
+                    key="glow"
+                    aria-hidden="true"
+                    ref={(el) => {
+                      rpmRefs.current.labelGlow[i] = el;
+                    }}
                     x={item.pos.x}
                     y={item.pos.y + 7}
                     className="font-telemetry"
-                    fontSize={24 + proximity * 1.5}
+                    fontSize="27"
                     textAnchor="middle"
-                    fill={
-                      proximity > 0.48
-                        ? isDark
-                          ? '#ffffff'
-                          : rpmPointerCss
-                        : item.isRed
-                          ? rubyCss
-                          : lit
-                            ? 'var(--text-primary)'
-                            : 'var(--text-secondary)'
-                    }
-                    opacity={
-                      item.isRed
-                        ? 0.88 + rubyBoost * 0.12
-                        : lit
-                          ? 0.96
-                          : 0.64 + proximity * 0.36
-                    }
+                    fill={item.isRed ? 'var(--dial-ruby)' : 'var(--dial-accent)'}
+                    stroke={item.isRed ? 'var(--dial-ruby)' : 'var(--dial-accent)'}
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                    opacity={0}
+                    style={{ visibility: 'hidden' }}
                   >
                     {item.val}
                   </text>
-                </g>
-              );
-            })}
+                )}
+                <text
+                  key="main"
+                  ref={(el) => {
+                    rpmRefs.current.labelMain[i] = el;
+                  }}
+                  x={item.pos.x}
+                  y={item.pos.y + 7}
+                  className="font-telemetry"
+                  fontSize="24"
+                  textAnchor="middle"
+                  fill="var(--text-secondary)"
+                  opacity={0.8}
+                >
+                  {item.val}
+                </text>
+              </g>
+            ))}
           </g>
 
           {/* Restrained OEM Shift-Light Crown Arc (appears only near redline >= 6350 RPM) */}
-          {mood.shiftLightIntensity > 0.02 && (
-            <g
-              className={mood.isShiftPulseActive ? 'dual-shift-pulse' : undefined}
-              opacity={mood.shiftLightIntensity}
-            >
-              <path
-                d={describeSvgArc(240, 240, 111, 248, 292)}
-                fill="none"
-                stroke={rubyCss}
-                strokeWidth="4.5"
-                strokeLinecap="round"
-                filter={isDark ? `url(#${id('needle-glow-r')})` : undefined}
-              />
-              <path
-                d={describeSvgArc(240, 240, 111, 256, 284)}
-                fill="none"
-                stroke="#ffffff"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                opacity={0.85}
-              />
-            </g>
-          )}
+          <g
+            ref={(el) => {
+              rpmRefs.current.shiftCrown = el;
+            }}
+            opacity={0}
+            display="none"
+          >
+            <path
+              d={describeSvgArc(240, 240, 111, 248, 292)}
+              fill="none"
+              stroke="var(--dial-ruby)"
+              strokeWidth="4.5"
+              strokeLinecap="round"
+            />
+            <path
+              d={describeSvgArc(240, 240, 111, 256, 284)}
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              opacity={0.85}
+            />
+          </g>
 
           {/* Inner Recessed Track Ring & Glowing Active RPM Arc */}
           <path
@@ -2428,56 +3394,72 @@ export function DashDualDials({
             strokeWidth="7.8"
             strokeLinecap="round"
           />
-          {displayRpmRatio > 0.004 && (
-            <>
-              {glowEnabled && isDark && (
-                <path
-                  d={describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, rpmAngle)}
-                  fill="none"
-                  stroke={rpmPointerCss}
-                  strokeWidth="18"
-                  strokeLinecap="round"
-                  opacity={mood.isShiftPulseActive ? 0.32 : 0.2}
-                />
-              )}
-              <path
-                d={describeSvgArc(240, 240, 102, DUAL_DIAL_START_DEG, rpmAngle)}
-                fill="none"
-                stroke={rpmPointerCss}
-                strokeWidth="8"
-                strokeLinecap="round"
-                opacity={0.9}
-              />
-              {rpmTrailSegments.map((seg) => (
-                <path
-                  key={`rt-i-${seg.index}`}
-                  d={describeSvgArc(240, 240, 102, seg.startDeg, seg.endDeg)}
-                  fill="none"
-                  stroke={coreCss}
-                  strokeWidth={3.8 * seg.widthFactor}
-                  strokeLinecap="round"
-                  opacity={seg.opacity * (isDark ? 0.88 : 0.52)}
-                />
-              ))}
-            </>
+          {glowEnabled && isDark && (
+            <path
+              ref={(el) => {
+                rpmRefs.current.innerGlow = el;
+              }}
+              d={ZERO_ARC_D}
+              fill="none"
+              stroke="var(--dial-rpm-pointer)"
+              strokeWidth="18"
+              strokeLinecap="round"
+              opacity={0}
+            />
           )}
+          <path
+            ref={(el) => {
+              rpmRefs.current.innerMain = el;
+            }}
+            d={ZERO_ARC_D}
+            fill="none"
+            stroke="var(--dial-rpm-pointer)"
+            strokeWidth="8"
+            strokeLinecap="round"
+            opacity={0}
+          />
+          {TRAIL_INDICES.map((i) => (
+            <path
+              key={`rt-i-${i}`}
+              ref={(el) => {
+                rpmRefs.current.innerComets[i] = el;
+              }}
+              d={TRAIL_COMET_D}
+              fill="none"
+              stroke="var(--dial-core)"
+              strokeWidth={3.8 * (TRAIL_WIDTH_FACTOR[i] ?? 1)}
+              strokeLinecap="round"
+              opacity={(TRAIL_SEG_OPACITY[i] ?? 0) * (isDark ? 0.88 : 0.52)}
+              style={TRAIL_STYLE}
+            />
+          ))}
 
           {/* Physically Tangible GPU-Rotated RPM Optical Needle Assembly */}
           <g
-            style={{
-              transform: `rotate(${rpmAngle}deg)`,
-              transformOrigin: '240px 240px',
-              willChange: 'transform',
+            ref={(el) => {
+              rpmRefs.current.needle = el;
             }}
-            opacity={ceremony.bezelWake}
+            style={{
+              transform: `rotate(${DUAL_DIAL_START_DEG}deg)`,
+              transformOrigin: '240px 240px',
+            }}
+            opacity={0}
           >
             {glowEnabled && (
-              <path
-                d="M 332 234.5 L 427 238.5 L 427 241.5 L 332 245.5 Z"
-                fill={rpmPointerCss}
-                opacity={isDark ? 0.38 : 0.2}
-                filter={`url(#${id('needle-glow-r')})`}
-              />
+              <g fill="var(--dial-rpm-pointer)">
+                <polygon
+                  points="330.5,228.8 428,235.8 428,244.2 330.5,251.2"
+                  opacity={isDark ? 0.12 : 0.07}
+                />
+                <polygon
+                  points="331.2,231.6 427.5,237.3 427.5,242.7 331.2,248.4"
+                  opacity={isDark ? 0.18 : 0.1}
+                />
+                <polygon
+                  points="332,234.5 427,238.5 427,241.5 332,245.5"
+                  opacity={isDark ? 0.26 : 0.14}
+                />
+              </g>
             )}
             <polygon
               points="333,237.4 426.5,239.1 426.5,240.9 333,242.6"
@@ -2493,28 +3475,38 @@ export function DashDualDials({
               strokeLinecap="round"
               opacity={isDark ? 0.96 : 0.8}
             />
-            <circle cx="342" cy="240" r="6.5" fill={rpmPointerCss} opacity={isDark ? 0.36 : 0.2} />
-            <circle cx="342" cy="240" r="3.4" fill={coreCss} />
+            <circle
+              cx="342"
+              cy="240"
+              r="6.5"
+              fill="var(--dial-rpm-pointer)"
+              opacity={isDark ? 0.36 : 0.2}
+            />
+            <circle cx="342" cy="240" r="3.4" fill="var(--dial-core)" />
             <circle cx="342" cy="240" r="1.5" fill="#ffffff" />
           </g>
 
           {/* Center RPM Readout (tabular-nums, razor sharp readability) */}
-          <g opacity={0.35 + ceremony.centerReveal * 0.65}>
+          <g
+            ref={(el) => {
+              rpmRefs.current.centerGroup = el;
+            }}
+            opacity={0}
+          >
             <text
+              ref={rpmValueRef}
               x="240"
               y="256"
               className="font-telemetry tabular-nums"
               fontSize="62"
               textAnchor="middle"
-              fill={metrics.isRedline ? rubyCss : 'var(--text-primary)'}
+              fill="var(--dial-rpm-number-color, var(--text-primary))"
               letterSpacing="-0.02em"
               style={
                 isDark
                   ? {
-                      textShadow: `0 0 24px ${rgbToCss(
-                        metrics.isRedline ? mood.rubyRgb : mood.ambientRgb,
-                        0.22,
-                      )}`,
+                      textShadow:
+                        '0 0 24px var(--dial-rpm-number-shadow, var(--dial-ambient-22))',
                     }
                   : undefined
               }
@@ -2538,28 +3530,23 @@ export function DashDualDials({
           <DualDialSapphireGlass uid={uid} side="right" isDark={isDark} />
 
           {/* Outer Lower-Right Recessed OEM ATF Sub-Gauge (adaptive 0–120 / 150 °C ceiling) */}
-          {hasAtfData ? (
-            <AdaptiveAtfThermalArc
-              uid={uid}
-              smoothedTempC={visual.atfTempC}
-              displayTempC={metrics.atfTempC}
-              warnC={settings.atfWarnC}
-              reveal={ceremony.thermalReveal}
-              isDark={isDark}
-              glowEnabled={glowEnabled}
-              readoutFontStyle={customFontFallbackStyle}
-            />
-          ) : (
-            <StandbyDualThermalArc
-              uid={uid}
-              kind="atf"
-              reveal={ceremony.thermalReveal}
-              isDark={isDark}
-              readoutFontStyle={customFontFallbackStyle}
-            />
-          )}
+          <ThermalArcSlot
+            uid={uid}
+            kind="atf"
+            enabled={hasAtfData}
+            initialTempC={Number.isFinite(telemetry.atfTempC) ? telemetry.atfTempC : 0}
+            initialDisplayTempC={
+              Number.isFinite(telemetry.atfTempC) ? metrics.atfTempC : 0
+            }
+            initialReveal={skipCeremonyRef.current ? 1 : 0}
+            warnC={settings.atfWarnC}
+            isDark={isDark}
+            glowEnabled={glowEnabled}
+            readoutFontStyle={customFontFallbackStyle}
+            handleRef={atfHandleRef}
+          />
         </svg>
       </div>
     </section>
   );
-}
+}, areViewPropsEqual);

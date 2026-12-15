@@ -1,7 +1,7 @@
 import type {
+  AccentTheme,
   CardAlertLevel,
   DashboardSettings,
-  DtcCode,
   EngineHoursState,
   GearSelector,
   IconStyleId,
@@ -79,6 +79,15 @@ export const TELEMETRY_FONT_OPTIONS: TelemetryFontOption[] = [
     weight: 600,
     primaryFamily: 'TT Commons Pro',
     cssFamily: "'TT Commons Pro', 'TT Commons', 'Outfit', sans-serif",
+  },
+  {
+    id: 'ds-digital',
+    name: 'DS-Digital',
+    shortName: 'DS-Digital',
+    character: 'Цифровой · 700',
+    weight: 700,
+    primaryFamily: 'DS-Digital',
+    cssFamily: "'DS-Digital', 'Arimo', 'Helvetica Neue', sans-serif",
   },
 ];
 
@@ -310,6 +319,31 @@ export function getGearModeTone(selector: GearSelector): GearModeTone {
   };
 }
 
+export interface AccentThemeOption {
+  id: AccentTheme;
+  label: string;
+  swatchDark: string;
+  swatchLight: string;
+}
+
+export const ACCENT_THEME_OPTIONS: AccentThemeOption[] = [
+  { id: 'cyan', label: 'Штатный', swatchDark: '#38BDF8', swatchLight: '#0369A1' },
+  { id: 'amber', label: 'Янтарь', swatchDark: '#F59E0B', swatchLight: '#B45309' },
+  { id: 'emerald', label: 'Изумруд', swatchDark: '#34D399', swatchLight: '#047857' },
+  { id: 'ice', label: 'Кобальт', swatchDark: '#60A5FA', swatchLight: '#1D4ED8' },
+  { id: 'titanium', label: 'Титан', swatchDark: '#CBD5E1', swatchLight: '#334155' },
+  { id: 'teal', label: 'Бирюза', swatchDark: '#2DD4BF', swatchLight: '#0D9488' },
+  { id: 'amethyst', label: 'Аметист', swatchDark: '#A78BFA', swatchLight: '#7C3AED' },
+  { id: 'copper', label: 'Медь', swatchDark: '#FB923C', swatchLight: '#C2410C' },
+];
+
+export function isValidAccentTheme(value: unknown): value is AccentTheme {
+  return (
+    typeof value === 'string' &&
+    ACCENT_THEME_OPTIONS.some((option) => option.id === value)
+  );
+}
+
 export const DEFAULT_SETTINGS: DashboardSettings = {
   vehicleName: 'SANTA FE OBD MONITOR',
   themeMode: 'dark',
@@ -350,10 +384,23 @@ export function formatDateDDMMYY(date: Date = new Date()): string {
   return `${dd}.${mm}.${yy}`;
 }
 
+export const OIL_LIMIT_MIN_HOURS = 50;
+export const OIL_LIMIT_MAX_HOURS = 500;
+export const DEFAULT_OIL_LIMIT_HOURS = 250;
+
+export function isValidOilLimitHours(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= OIL_LIMIT_MIN_HOURS &&
+    value <= OIL_LIMIT_MAX_HOURS
+  );
+}
+
 export function createDefaultEngineHours(date: Date = new Date()): EngineHoursState {
   return {
     currentHours: 0,
-    limitHours: 250,
+    limitHours: DEFAULT_OIL_LIMIT_HOURS,
     intervalStartDate: formatDateDDMMYY(date),
     journal: [],
     intervalDistanceKm: 0,
@@ -548,7 +595,7 @@ export function formatTripDuration(totalMinutes: number): string {
 }
 
 export interface SystemAlert {
-  id: 'coolant' | 'atf' | 'oil' | 'battery' | 'hours' | 'dtc';
+  id: 'coolant' | 'atf' | 'oil' | 'battery' | 'hours';
   severity: CardAlertLevel;
   tab: NavTabId;
   shortLabel: string;
@@ -561,20 +608,18 @@ export interface ComputeSystemAlertsInput {
   telemetry: TelemetryData;
   engineHours: EngineHoursState;
   settings: DashboardSettings;
-  foundCodes: DtcCode[];
 }
 
 /**
  * Computes a prioritized, compact list of active warnings and critical alerts
  * across vehicle systems. Live telemetry checks run only when ECU data is
- * connected/valid; persisted oil service reminders and found DTCs remain active.
+ * connected/valid; persisted oil service reminders remain active.
  */
 export function computeSystemAlerts({
   isConnected,
   telemetry,
   engineHours,
   settings,
-  foundCodes,
 }: ComputeSystemAlertsInput): SystemAlert[] {
   const alerts: SystemAlert[] = [];
 
@@ -662,22 +707,6 @@ export function computeSystemAlerts({
         priority: oilStats.status.level === 'critical' ? 80 : 35,
       });
     }
-  }
-
-  if (foundCodes.length > 0) {
-    const hasCritDtc = foundCodes.some((c) => c.severity === 'critical');
-    const severity: CardAlertLevel = hasCritDtc ? 'critical' : 'warning';
-    alerts.push({
-      id: 'dtc',
-      severity,
-      tab: 'dtc',
-      shortLabel:
-        foundCodes.length === 1
-          ? `DTC ${foundCodes[0].code}`
-          : `DTC: ${foundCodes.length}`,
-      detail: `Найдены ошибки ЭБУ: ${foundCodes.length}`,
-      priority: severity === 'critical' ? 85 : 40,
-    });
   }
 
   return alerts.sort((a, b) => b.priority - a.priority);

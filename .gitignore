@@ -38,3 +38,6 @@ Thumbs.db
 .gemini/
 **/.gemini/
 santa-fe-iii-obd-dashboard (3).zip
+
+# Anti-laziness guardian audit artifacts
+.guardian/

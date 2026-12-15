@@ -7,6 +7,8 @@ import {
   HEAD_UNIT_HEIGHT,
   HEAD_UNIT_WIDTH,
   ICON_STYLE_OPTIONS,
+  OIL_LIMIT_MAX_HOURS,
+  OIL_LIMIT_MIN_HOURS,
   RPM_SEGMENTS_COUNT,
   TEMP_STYLE_OPTIONS,
   TELEMETRY_FONT_OPTIONS,
@@ -31,6 +33,7 @@ import {
   getThermalZoneAt,
   getVoltageDelta,
   getVoltageStatus,
+  isValidOilLimitHours,
   resolveThemeMode,
   toAlertLevel,
 } from './telemetry';
@@ -111,6 +114,19 @@ test('engine hours resource math and default oil interval state work cleanly', (
   );
 });
 
+test('isValidOilLimitHours accepts only integers within 50..500', () => {
+  assert.equal(isValidOilLimitHours(OIL_LIMIT_MIN_HOURS), true);
+  assert.equal(isValidOilLimitHours(OIL_LIMIT_MAX_HOURS), true);
+  assert.equal(isValidOilLimitHours(333), true);
+
+  assert.equal(isValidOilLimitHours(49), false);
+  assert.equal(isValidOilLimitHours(501), false);
+  assert.equal(isValidOilLimitHours(250.5), false);
+  assert.equal(isValidOilLimitHours(Number.NaN), false);
+  assert.equal(isValidOilLimitHours('250'), false);
+  assert.equal(isValidOilLimitHours(null), false);
+});
+
 test('trip duration formatter and neutral ECU standby telemetry hold clean zeroed state', () => {
   assert.equal(formatTripDuration(123), '2ч 03м');
   assert.equal(formatTripDuration(5), '0ч 05м');
@@ -144,7 +160,7 @@ test('theme mode resolution and alert level helpers work for night, day, and aut
   assert.equal(toAlertLevel('critical'), 'critical');
 });
 
-test('telemetry font presets include Helios (bold), TT Fors (bold), and TT Commons Pro only', () => {
+test('telemetry font presets include Helios, TT Fors, TT Commons Pro and DS-Digital', () => {
   assert.equal(DEFAULT_SETTINGS.telemetryFont, 'helios');
   assert.deepEqual(
     TELEMETRY_FONT_OPTIONS.map((f) => ({ id: f.id, weight: f.weight })),
@@ -152,8 +168,12 @@ test('telemetry font presets include Helios (bold), TT Fors (bold), and TT Commo
       { id: 'helios', weight: 700 },
       { id: 'tt-fors', weight: 700 },
       { id: 'tt-commons', weight: 600 },
+      { id: 'ds-digital', weight: 700 },
     ],
   );
+  const dsDigital = TELEMETRY_FONT_OPTIONS.find((f) => f.id === 'ds-digital');
+  assert.equal(dsDigital?.primaryFamily, 'DS-Digital');
+  assert.match(dsDigital?.cssFamily ?? '', /^'DS-Digital', 'Arimo'/);
 });
 
 test('sidebar icon redesign presets expose all 4 automotive styles with solid-antiglare default', () => {
@@ -241,7 +261,6 @@ test('DEFAULT_SETTINGS uses fullscreen frameMode for head units and computeSyste
       telemetry: EMPTY_ECU_TELEMETRY,
       engineHours: DEFAULT_ENGINE_HOURS,
       settings: DEFAULT_SETTINGS,
-      foundCodes: [],
     }),
     [],
   );
@@ -260,7 +279,6 @@ test('DEFAULT_SETTINGS uses fullscreen frameMode for head units and computeSyste
       },
       engineHours: DEFAULT_ENGINE_HOURS,
       settings: DEFAULT_SETTINGS,
-      foundCodes: [],
     }),
     [],
   );
@@ -278,16 +296,6 @@ test('DEFAULT_SETTINGS uses fullscreen frameMode for head units and computeSyste
     },
     engineHours: { ...DEFAULT_ENGINE_HOURS, currentHours: 235, limitHours: 250 },
     settings: DEFAULT_SETTINGS,
-    foundCodes: [
-      {
-        code: 'P0300',
-        ecu: '7E0 · ДВС',
-        mode: 'Mode 03',
-        title: 'Пропуски зажигания',
-        description: 'Обнаружены пропуски',
-        severity: 'critical',
-      },
-    ],
   });
 
   assert.equal(alerts[0].id, 'coolant');
@@ -295,13 +303,11 @@ test('DEFAULT_SETTINGS uses fullscreen frameMode for head units and computeSyste
   assert.equal(alerts[0].shortLabel, 'ОЖ 109 °C');
   assert.equal(alerts[1].id, 'battery');
   assert.equal(alerts[1].severity, 'critical');
-  assert.equal(alerts[2].id, 'dtc');
-  assert.equal(alerts[2].shortLabel, 'DTC P0300');
+  assert.equal(alerts.length, 5);
 
   const tabMap = buildTabAlertMap(alerts);
   assert.equal(tabMap.engine, 'critical');
   assert.equal(tabMap.transmission, 'warning');
   assert.equal(tabMap.battery, 'critical');
   assert.equal(tabMap.hours, 'warning');
-  assert.equal(tabMap.dtc, 'critical');
 });

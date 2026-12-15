@@ -129,6 +129,10 @@ const DARK_ACCENT_RGB: Record<AccentTheme, RgbColor> = {
   amber: { r: 245, g: 158, b: 11 },
   emerald: { r: 52, g: 211, b: 153 },
   ice: { r: 96, g: 165, b: 250 },
+  titanium: { r: 203, g: 213, b: 225 },
+  teal: { r: 45, g: 212, b: 191 },
+  amethyst: { r: 167, g: 139, b: 250 },
+  copper: { r: 251, g: 146, b: 60 },
 };
 
 const LIGHT_ACCENT_RGB: Record<AccentTheme, RgbColor> = {
@@ -136,6 +140,10 @@ const LIGHT_ACCENT_RGB: Record<AccentTheme, RgbColor> = {
   amber: { r: 180, g: 83, b: 9 },
   emerald: { r: 4, g: 120, b: 87 },
   ice: { r: 29, g: 78, b: 216 },
+  titanium: { r: 51, g: 65, b: 85 },
+  teal: { r: 13, g: 148, b: 136 },
+  amethyst: { r: 124, g: 58, b: 237 },
+  copper: { r: 194, g: 65, b: 12 },
 };
 
 const SPORT_AMBER_DARK: RgbColor = { r: 245, g: 158, b: 11 };
