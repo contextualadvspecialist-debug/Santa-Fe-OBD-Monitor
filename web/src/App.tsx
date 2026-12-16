@@ -30,7 +30,11 @@ import {
   removeCustomFontFromList,
   resolveActiveCustomFont,
 } from './utils/customFonts';
-import { EcuObdClient, INITIAL_ECU_CONNECTION } from './utils/ecuClient';
+import {
+  EcuObdClient,
+  INITIAL_ECU_CONNECTION,
+  shouldTriggerStreamStaleWatchdog,
+} from './utils/ecuClient';
 import { getNativeBridgeApi } from './data/transport/NativeBridgeTransport';
 import {
   loadCustomFonts,
@@ -277,6 +281,7 @@ export default function App() {
   const lastEngineHoursSaveAtRef = useRef<number>(Date.now());
   const lastHoursUiMirrorAtRef = useRef<number>(0);
   const lastReportedEngineActiveRef = useRef<boolean | null>(null);
+  const visibleSinceRef = useRef<number>(Date.now());
 
   telemetryRef.current = telemetry;
   engineHoursRef.current = engineHours;
@@ -547,7 +552,7 @@ export default function App() {
     };
   }, [mergeIncomingTelemetry, handleConnectionChange, handleHoursTick, resetBridgeLive]);
 
-  // Watchdog: detect silent telemetry stream stalls (> 5s without frames)
+  // Watchdog: detect silent telemetry stream stalls (> 5s without frames while visible)
   useEffect(() => {
     if (ecuConnection.status !== 'connected') return;
     const STALE_TIMEOUT_MS = 5_000;
@@ -555,10 +560,16 @@ export default function App() {
       const client = ecuClientRef.current;
       const clientState = client?.getConnectionState();
       if (!client || !clientState || clientState.status !== 'connected') return;
-      // ACC standby polls ATRV every ~4.5 s while the ECU sleeps; that gap is not a lost stream.
-      if (client.isAccStandby()) return;
-      const lastFrameAt = client.getLastFrameAt();
-      if (lastFrameAt !== null && Date.now() - lastFrameAt > STALE_TIMEOUT_MS) {
+      if (
+        shouldTriggerStreamStaleWatchdog({
+          nowMs: Date.now(),
+          lastFrameAtMs: client.getLastFrameAt(),
+          isAccStandby: client.isAccStandby(),
+          visibilityState: document.visibilityState,
+          visibleSinceMs: visibleSinceRef.current,
+          staleTimeoutMs: STALE_TIMEOUT_MS,
+        })
+      ) {
         resetBridgeLive();
         client.markStreamStale(
           'Потерян поток данных от ЭБУ (> 5 с). Показания сброшены.',
@@ -582,6 +593,8 @@ export default function App() {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushOnHide();
+      } else if (document.visibilityState === 'visible') {
+        visibleSinceRef.current = Date.now();
       }
     };
     window.__SANTA_FE_FLUSH_HOURS__ = flushOnHide;

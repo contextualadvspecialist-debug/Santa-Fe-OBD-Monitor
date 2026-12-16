@@ -31,9 +31,9 @@ test('formatGearDisplay formats Drive gears as pure numbers without D prefix and
     isDriveGear: true,
   });
   assert.deepEqual(formatGearDisplay('D', 0), {
-    primary: '1',
+    primary: 'D',
     selector: 'D',
-    gearStep: 1,
+    gearStep: 0,
     isDriveGear: true,
   });
   assert.deepEqual(formatGearDisplay('P', 0), {
@@ -66,6 +66,7 @@ test('buildGearArcSegments and getGearSegmentState compute 6-speed dial geometry
   assert.equal(getGearSegmentState(6, 'D', 5).state, 'idle');
   assert.equal(getGearSegmentState(2, 'R', 0).state, 'reverse');
   assert.equal(getGearSegmentState(1, 'P', 0).state, 'idle');
+  assert.equal(getGearSegmentState(1, 'D', 0).state, 'idle');
 });
 
 test('buildCornerScaleSegments classifies thermal and voltage zones and tracks active tip accurately', () => {

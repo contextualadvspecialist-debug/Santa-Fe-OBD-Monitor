@@ -3,7 +3,11 @@ import { DEFAULT_TELEMETRY_STATE } from "../../domain/model/defaults";
 import type { TelemetryState } from "../../domain/model/types";
 import type { TelemetryData } from "../../types/dashboard";
 import type { EngineHoursTick } from "../../domain/hours/EngineHoursTracker";
-import { EcuObdClient, mapSnapshotToPatch } from "../ecuClient";
+import {
+  EcuObdClient,
+  mapSnapshotToPatch,
+  shouldTriggerStreamStaleWatchdog,
+} from "../ecuClient";
 
 function createClient() {
   const patches: Partial<TelemetryData>[] = [];
@@ -50,12 +54,12 @@ describe("mapSnapshotToPatch", () => {
     expect(drive?.gear).toBe(5);
   });
 
-  it("does not reset drive gear to zero when TCU gear is momentarily unavailable", () => {
+  it("resets drive gear to zero when PollingController drops stale TCU gear to dash", () => {
     const patch = mapSnapshotToPatch(
       connectedSnapshot({ selector: "D", gear: "—" }),
     );
     expect(patch?.selector).toBe("D");
-    expect(patch?.gear).toBeUndefined();
+    expect(patch?.gear).toBe(0);
   });
 
   it("zeros rpm/speed in ACC standby even when ECU fields are null", () => {
@@ -129,5 +133,56 @@ describe("EcuObdClient ACC standby and watchdog state", () => {
     client.markStreamStale("Потерян поток данных от ЭБУ (> 5 с). Показания сброшены.");
     expect(client.getLastFrameAt()).toBeNull();
     expect(client.getConnectionState().status).toBe("error");
+  });
+
+  it("suppresses stale watchdog while hidden and during post-wake grace window", () => {
+    const now = 100_000;
+    // Hidden screen-off: even a 60s timer throttle must not kill PollingController
+    expect(
+      shouldTriggerStreamStaleWatchdog({
+        nowMs: now,
+        lastFrameAtMs: now - 60_000,
+        isAccStandby: false,
+        visibilityState: "hidden",
+        visibleSinceMs: 0,
+        staleTimeoutMs: 5_000,
+      }),
+    ).toBe(false);
+
+    // Just woke up (visible for 1s) after 60s hidden: wait grace period for next poll
+    expect(
+      shouldTriggerStreamStaleWatchdog({
+        nowMs: now,
+        lastFrameAtMs: now - 60_000,
+        isAccStandby: false,
+        visibilityState: "visible",
+        visibleSinceMs: now - 1_000,
+        staleTimeoutMs: 5_000,
+      }),
+    ).toBe(false);
+
+    // Visible for >5s and still no frame: trigger watchdog
+    expect(
+      shouldTriggerStreamStaleWatchdog({
+        nowMs: now,
+        lastFrameAtMs: now - 6_000,
+        isAccStandby: false,
+        visibilityState: "visible",
+        visibleSinceMs: now - 6_000,
+        staleTimeoutMs: 5_000,
+      }),
+    ).toBe(true);
+
+    // ACC standby never triggers stale watchdog
+    expect(
+      shouldTriggerStreamStaleWatchdog({
+        nowMs: now,
+        lastFrameAtMs: now - 12_000,
+        isAccStandby: true,
+        visibilityState: "visible",
+        visibleSinceMs: now - 12_000,
+        staleTimeoutMs: 5_000,
+      }),
+    ).toBe(false);
   });
 });

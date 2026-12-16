@@ -108,10 +108,10 @@ export function mapSnapshotToPatch(  snapshot: TelemetryState,
   if (selector) {
     patch.selector = selector;
     if (selector === 'D') {
-      const gearNumber = parseGearNumber(snapshot.gear);
-      if (gearNumber > 0) {
-        patch.gear = gearNumber;
-      }
+      // PollingController already holds lastTcuGear across transient misses;
+      // "—" here means the hold expired (5+ misses) or a fresh session started,
+      // so explicitly emit 0 to clear any previously rendered drive gear.
+      patch.gear = parseGearNumber(snapshot.gear);
     } else {
       patch.gear = 0;
     }
@@ -134,6 +134,35 @@ export function mapSnapshotToPatch(  snapshot: TelemetryState,
     patch.minCrankVoltage = snapshot.crankMinVoltageV;
   }
   return patch;
+}
+
+export interface StreamWatchdogInput {
+  nowMs: number;
+  lastFrameAtMs: number | null;
+  isAccStandby: boolean;
+  visibilityState: DocumentVisibilityState | string;
+  visibleSinceMs: number;
+  staleTimeoutMs: number;
+}
+
+/**
+ * Prevents the UI freshness watchdog from tearing down background PollingController
+ * when Android WebView throttles timers in a hidden/screen-off tab, while keeping
+ * the 5s visible stale guard (plus a post-wake grace window so healthy polling can resume).
+ */
+export function shouldTriggerStreamStaleWatchdog(
+  input: StreamWatchdogInput,
+): boolean {
+  if (input.isAccStandby || input.lastFrameAtMs === null) {
+    return false;
+  }
+  if (input.visibilityState === 'hidden') {
+    return false;
+  }
+  if (input.nowMs - input.visibleSinceMs <= input.staleTimeoutMs) {
+    return false;
+  }
+  return input.nowMs - input.lastFrameAtMs > input.staleTimeoutMs;
 }
 
 export class EcuObdClient {

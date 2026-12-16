@@ -1,6 +1,15 @@
 # Autopilot Session Checkpoint
-- **Timestamp**: 2026-12-15T09:07:04.668Z
-- **Status**: idle
-- **Current Phase**: implementation
-- **Active Tickets**: None
-- **Next Recommended Action**: Review final report
+- **Timestamp**: 2026-12-16T09:40:00+03:00
+- **Status**: completed
+- **Current Phase**: ready for physical Teyes CC3 + CH340 USB hardware verification
+- **Active Handoff**: `C:\Users\<user>\.gemini\handoffs\2026-12-16_09-18_santa-fe-obd-audit-and-commit.md`
+- **Build Artifact**: `app/build/outputs/apk/debug/app-debug.apk` (`assembleDebug --offline` exit 0, synced with latest `web/dist`)
+- **Verified**:
+  - `npx tsc --noEmit` -> exit 0
+  - `npx vitest run` -> exit 0 (19 files, 116 tests passed)
+  - `npm run build` -> exit 0
+  - `./gradlew :app:assembleDebug --offline` -> BUILD SUCCESSFUL
+  - Fixed drive gear reset in UI (`ecuClient.ts` `mapSnapshotToPatch` emits `patch.gear = 0`, `GearWellCard.tsx` and `fullscreenDash.ts` render `'D'` with idle segments instead of stale/fake gear)
+  - Guarded background `PollingController` from 5s stale watchdog while `document.visibilityState === 'hidden'` + 5s post-wake grace window (`ecuClient.ts` `shouldTriggerStreamStaleWatchdog`, `App.tsx`)
+  - Added `.impeccable/` to `.gitignore` and committed `PRODUCT.md`
+- **Next Recommended Action**: Install `app/build/outputs/apk/debug/app-debug.apk` on physical Teyes CC3 with CH340 USB adapter and verify 10-min screen-off `PARTIAL_WAKE_LOCK` + ACC standby behavior.

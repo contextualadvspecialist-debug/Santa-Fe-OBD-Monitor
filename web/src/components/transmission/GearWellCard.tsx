@@ -21,8 +21,14 @@ export function GearWellCard({
   const uid = useId().replace(/:/g, '');
   const id = (name: string) => `tx-gw-${uid}-${name}`;
 
+  const hasValidDriveGear =
+    selector === 'D' && Number.isFinite(gear) && Math.round(gear) >= 1;
   const gearDisplay =
-    selector === 'D' ? String(Math.max(1, Math.min(6, gear || 1))) : selector;
+    selector === 'D'
+      ? hasValidDriveGear
+        ? String(Math.min(6, Math.round(gear)))
+        : 'D'
+      : selector;
 
   // Trigger crisp optical pulse ring & numeral pop whenever the displayed gear changes
   const prevDisplayRef = useRef(gearDisplay);

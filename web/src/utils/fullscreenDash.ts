@@ -34,10 +34,13 @@ export function formatGearDisplay(
   selector: GearSelector,
   gear: number,
 ): GearDisplay {
-  const clampedStep =
-    selector === 'D' ? Math.max(1, Math.min(6, Math.round(gear || 1))) : 0;
+  const hasValidDriveGear =
+    selector === 'D' && Number.isFinite(gear) && Math.round(gear) >= 1;
+  const clampedStep = hasValidDriveGear
+    ? Math.min(6, Math.round(gear))
+    : 0;
   return {
-    primary: selector === 'D' ? String(clampedStep) : selector,
+    primary: selector === 'D' ? (hasValidDriveGear ? String(clampedStep) : 'D') : selector,
     selector,
     gearStep: clampedStep,
     isDriveGear: selector === 'D',
@@ -77,7 +80,10 @@ export function getGearSegmentState(
   if (selector !== 'D') {
     return { state: 'idle', intensity: 0 };
   }
-  const clamped = Math.max(1, Math.min(GEAR_DIAL_STEPS, Math.round(currentGear || 1)));
+  if (!Number.isFinite(currentGear) || Math.round(currentGear) < 1) {
+    return { state: 'idle', intensity: 0 };
+  }
+  const clamped = Math.min(GEAR_DIAL_STEPS, Math.round(currentGear));
   if (step === clamped) {
     return { state: 'active', intensity: 1 };
   }
