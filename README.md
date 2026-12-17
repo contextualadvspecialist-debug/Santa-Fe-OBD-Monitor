@@ -335,3 +335,9 @@ cd "OBD Scout"
 - [docs/performance-audit-report.md](docs/performance-audit-report.md) — отчёт по производительности WebView.
 - [web/DESIGN.md](web/DESIGN.md) — дизайн-контракт веб-интерфейса.
 - [OBD Scout/PROJECT_CONTEXT.md](OBD%20Scout/PROJECT_CONTEXT.md) — журнал полевой разведки ЭБУ и доказательная база.
+
+---
+
+## Лицензия
+
+Проект распространяется по лицензии [MIT](LICENSE).
