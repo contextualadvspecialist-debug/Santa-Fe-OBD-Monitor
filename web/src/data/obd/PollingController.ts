@@ -15,7 +15,7 @@ import type { Elm327Client } from "./Elm327Client";
 
 const ENGINE_HEADER = "7E0";
 const SLOW_POLL_INTERVAL_MS = 2500;
-const SLOW_SWEEP_STEPS = 5;
+const SLOW_SWEEP_STEPS = 8;
 const TCU_BACKOFF_INTERVAL_MS = 4000;
 const RECONNECT_DELAY_MS = 2500;
 const CYCLE_IDLE_DELAY_MS = 40;
@@ -24,6 +24,7 @@ const MAX_CONSECUTIVE_ENGINE_ERRORS = 3;
 const HZ_WINDOW_SIZE = 10;
 // Consecutive failed TCU polls after which the held gear is considered stale.
 const TCU_GEAR_HOLD_MAX_MISSES = 5;
+const NON_FATAL_LOG_THROTTLE_MS = 60_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -37,11 +38,17 @@ function getMonotonicMs(): number {
     : Date.now();
 }
 
+// Elm327Client throws on any ELM error token; only NO DATA means the PID is unsupported/absent.
+function isNoDataError(err: unknown): boolean {
+  return err instanceof Error && err.message.toUpperCase().includes("NO DATA");
+}
+
 export class PollingController {
   private readonly transportProvider: () => ObdTransport;
   private readonly elmClient: Elm327Client;
   private readonly onHoursTick?: (tick: EngineHoursTick) => void;
   private readonly telemetryListeners = new Set<(state: TelemetryState) => void>();
+  private readonly nonFatalErrorLoggedAt = new Map<string, number>();
 
   private telemetryState: TelemetryState = { ...DEFAULT_TELEMETRY_STATE };
   private config: PollingRuntimeConfig;
@@ -123,8 +130,8 @@ export class PollingController {
     void (async () => {
       try {
         await this.transportProvider().disconnect();
-      } catch {
-        // Ignore disconnect error before reconnect
+      } catch (err) {
+        this.recordNonFatalError("reconnect:disconnect", err);
       }
       if (!this.running || epoch !== this.loopEpoch) {
         return;
@@ -146,6 +153,10 @@ export class PollingController {
           lastError: null,
           // A new session must not display a gear confirmed by the previous one
           gear: "—",
+          stftPct: null,
+          ltftPct: null,
+          fuelSystemStatus: null,
+          intakeAirTempC: null,
         });
 
         await transport.connect(baudRate);
@@ -293,15 +304,15 @@ export class PollingController {
             const mapRaw = await this.elmClient.queryPid(ENGINE_HEADER, "010B");
             const parsedMap = StandardPidParser.parseMapKpa(mapRaw);
             if (parsedMap !== null) nextMap = parsedMap;
-          } catch {
-            // Optional eco PID
+          } catch (err) {
+            this.recordNonFatalError("pid:010B", err);
           }
           try {
             const loadRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0104");
             const parsedLoad = StandardPidParser.parseEngineLoadPct(loadRaw);
             if (parsedLoad !== null) nextLoad = parsedLoad;
-          } catch {
-            // Optional eco PID
+          } catch (err) {
+            this.recordNonFatalError("pid:0104", err);
           }
         }
 
@@ -330,14 +341,19 @@ export class PollingController {
               speedKmh: null,
               ecuVoltageV: null,
               obdVoltageV: parsedAtrv,
+              stftPct: null,
+              ltftPct: null,
+              fuelSystemStatus: null,
+              intakeAirTempC: null,
               pollingHz: 0,
               lastError: null,
             });
             await sleep(ACC_POLL_DELAY_USB_MS);
             continue;
           }
-        } catch {
+        } catch (atrvErr) {
           // Adapter also unresponsive — proceed with normal reconnect error tracking
+          this.recordNonFatalError("acc:ATRV", atrvErr);
         }
 
         consecutiveEngineErrors += 1;
@@ -349,12 +365,27 @@ export class PollingController {
       }
 
       // 3. Slow Engine Loop: one query per cycle, sweep restarted every 2.5s
-      // (Voltage 0142, Coolant, CVVT Oil 2101, RunTime 011F, ATRV) so 21A0 never waits for a burst
+      // (Voltage 0142, Coolant, CVVT Oil 2101, RunTime 011F, LTFT 0107, Fuel loop 0103, IAT 010F, ATRV)
+      // so 21A0 never waits for a burst. STFT 0106 is polled every cycle for a live lambda trace.
       let nextCoolant = this.telemetryState.coolantTempC;
       let nextCvvtOil = this.telemetryState.cvvtOilTempC;
       let nextRunTimeSec = this.telemetryState.runTimeSec;
       let nextEcuV = this.telemetryState.ecuVoltageV;
       let nextObdV = this.telemetryState.obdVoltageV;
+      let nextStft = this.telemetryState.stftPct;
+      let nextLtft = this.telemetryState.ltftPct;
+      let nextFuelStatus = this.telemetryState.fuelSystemStatus;
+      let nextIat = this.telemetryState.intakeAirTempC;
+
+      if (hadEngineSuccess) {
+        try {
+          const stftRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0106");
+          nextStft = StandardPidParser.parseStftPct(stftRaw);
+        } catch (err) {
+          if (isNoDataError(err)) nextStft = null;
+          // Otherwise keep last valid STFT
+        }
+      }
 
       if (hadEngineSuccess) {
         const sweepDue =
@@ -386,40 +417,66 @@ export class PollingController {
                 crankMinV = parsedV;
               }
             }
-          } catch {
+          } catch (err) {
             // Keep last valid ECU voltage
+            this.recordNonFatalError("pid:0142", err);
           }
         } else if (slowStep === 1) {
           try {
             const coolantRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0105");
             const parsed = StandardPidParser.parseCoolantTempC(coolantRaw);
             if (parsed !== null) nextCoolant = parsed;
-          } catch {
+          } catch (err) {
             // Keep last valid coolant
+            this.recordNonFatalError("pid:0105", err);
           }
         } else if (slowStep === 2) {
           try {
             const oilRaw = await this.elmClient.queryPid(ENGINE_HEADER, "2101", 1200);
             const parsedOil = StandardPidParser.parseCvvtOilTempC(oilRaw);
             if (parsedOil !== null) nextCvvtOil = parsedOil;
-          } catch {
+          } catch (err) {
             // Keep last valid CVVT oil temp
+            this.recordNonFatalError("pid:2101", err);
           }
         } else if (slowStep === 3) {
           try {
             const runRaw = await this.elmClient.queryPid(ENGINE_HEADER, "011F");
             const parsedRun = StandardPidParser.parseRunTimeSec(runRaw);
             if (parsedRun !== null) nextRunTimeSec = parsedRun;
-          } catch {
+          } catch (err) {
             // Keep last valid run time
+            this.recordNonFatalError("pid:011F", err);
+          }
+        } else if (slowStep === 4) {
+          try {
+            const ltftRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0107");
+            nextLtft = StandardPidParser.parseLtftPct(ltftRaw);
+          } catch (err) {
+            if (isNoDataError(err)) nextLtft = null;
+          }
+        } else if (slowStep === 5) {
+          try {
+            const statusRaw = await this.elmClient.queryPid(ENGINE_HEADER, "0103");
+            nextFuelStatus = StandardPidParser.parseFuelSystemStatus(statusRaw);
+          } catch (err) {
+            if (isNoDataError(err)) nextFuelStatus = null;
+          }
+        } else if (slowStep === 6) {
+          try {
+            const iatRaw = await this.elmClient.queryPid(ENGINE_HEADER, "010F");
+            nextIat = StandardPidParser.parseIntakeAirTempC(iatRaw);
+          } catch (err) {
+            if (isNoDataError(err)) nextIat = null;
           }
         } else {
           try {
             const atrvRaw = await this.elmClient.queryAtCommand("ATRV");
             const parsedAtrv = StandardPidParser.parseAtrvVoltage(atrvRaw);
             if (parsedAtrv !== null) nextObdV = parsedAtrv;
-          } catch {
+          } catch (err) {
             // Keep last valid ATRV
+            this.recordNonFatalError("cmd:ATRV", err);
           }
         }
       }
@@ -495,6 +552,10 @@ export class PollingController {
         crankMinVoltageV: crankMinV,
         mapKpa: nextMap,
         engineLoadPct: nextLoad,
+        stftPct: nextStft,
+        ltftPct: nextLtft,
+        fuelSystemStatus: nextFuelStatus,
+        intakeAirTempC: nextIat,
         pollingHz: hz,
         lastError: hadEngineSuccess ? tcuWarning : this.telemetryState.lastError,
       });
@@ -510,8 +571,8 @@ export class PollingController {
   ): Promise<void> {
     try {
       await transport.disconnect();
-    } catch {
-      // Ignore disconnect cleanup error
+    } catch (err) {
+      this.recordNonFatalError("handleDisconnect:disconnect", err);
     }
     this.elmClient.resetHeaderCache();
     if (!this.running || epoch !== this.loopEpoch) {
@@ -524,6 +585,17 @@ export class PollingController {
       pollingHz: 0,
       lastError: reason,
     });
+  }
+
+  private recordNonFatalError(scope: string, err: unknown): void {
+    const nowMs = getMonotonicMs();
+    const lastLogged = this.nonFatalErrorLoggedAt.get(scope);
+    if (lastLogged !== undefined && nowMs - lastLogged < NON_FATAL_LOG_THROTTLE_MS) {
+      return;
+    }
+    this.nonFatalErrorLoggedAt.set(scope, nowMs);
+    const detail = err instanceof Error ? err.message : String(err);
+    console.debug(`[PollingController] non-fatal ${scope}: ${detail}`);
   }
 
   private updateTelemetry(patch: Partial<TelemetryState>): void {

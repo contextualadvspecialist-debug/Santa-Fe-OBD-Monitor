@@ -3,12 +3,14 @@ package com.northdevstudio.santafeobd
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.graphics.Color
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
@@ -25,12 +27,38 @@ object ObdSession {
     private const val APP_ASSETS_URL = "https://$APP_ASSETS_HOST/assets/www/index.html"
     private const val NATIVE_BRIDGE_NAME = "__SANTA_FE_NATIVE__"
     private const val SHUTDOWN_FLUSH_DELAY_MS = 600L
+    private const val PERMISSION_RETRY_DELAY_MS = 250L
+    private const val PREFS_NAME = "santafe_obd_prefs"
+    private const val KEY_ACCENT_THEME = "accent_theme"
+    private const val KEY_HOURS_BACKUP = "santafe_obd_hours_backup_v1"
+
+    interface StartupListener {
+        fun onWebViewProgress(percent: Int)
+        fun onPageFinished()
+        fun onAppReady()
+        fun onAccentThemeChanged(themeId: String)
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val resumeCoordinator = UsbResumeCoordinator()
+
+    val isUiVisible: Boolean
+        get() = resumeCoordinator.isUiVisible
 
     @Volatile
-    var isUiVisible: Boolean = false
+    var loadProgress: Int = 0
         private set
+
+    @Volatile
+    var isPageFinished: Boolean = false
+        private set
+
+    @Volatile
+    var isAppReady: Boolean = false
+        private set
+
+    @Volatile
+    var startupListener: StartupListener? = null
 
     /** True while the web layer reports a running engine (rpm >= 300). Drives the service wakelock. */
     @Volatile
@@ -45,7 +73,10 @@ object ObdSession {
     private var nativeBridge: NativeObdBridge? = null
 
     @Volatile
-    private var pageLoaded = false
+    private var pendingTab: String? = null
+
+    @Volatile
+    private var pendingPillMode: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     fun ensureStarted(context: Context): WebView {
@@ -53,44 +84,63 @@ object ObdSession {
         val app = context.applicationContext
         webView?.let { return it }
 
+        val cacheResult = WebViewCacheCleaner.cleanIfApkUpdated(app, PREFS_NAME)
+
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(app))
             .build()
 
         val bridge = NativeObdBridge(
+            appContext = app,
             transport = UsbCh340Transport(
                 context = app,
-                allowPermissionPrompt = { isUiVisible },
+                allowPermissionPrompt = { resumeCoordinator.allowPermissionPrompt() },
+                onPermissionPromptSuppressed = { resumeCoordinator.onPermissionPromptSuppressed() },
             ),
             onResult = { requestId, ok, payload ->
                 deliverNativeResult(requestId, ok, payload)
             },
         )
         bridge.onEngineState = { active -> onEngineState(active) }
+        bridge.onAppReady = { onWebAppReady() }
+        bridge.onAccentThemeChanged = { themeId -> onAccentThemeChanged(app, themeId) }
+        bridge.onSaveHoursBackup = { json -> saveHoursBackup(app, json) }
+        bridge.onLoadHoursBackup = { loadHoursBackup(app) }
         nativeBridge = bridge
 
-        val created = createWebView(app, loader)
+        loadProgress = 0
+        isPageFinished = false
+        isAppReady = false
+        pendingTab = null
+        pendingPillMode = null
+
+        val created = createWebView(app, loader, clearHttpCache = cacheResult.cleaned)
         created.addJavascriptInterface(bridge, NATIVE_BRIDGE_NAME)
         webView = created
-        pageLoaded = false
-        created.loadUrl(APP_ASSETS_URL)
+        resumeCoordinator.resetSession()
+        val versionedUrl = "$APP_ASSETS_URL?v=${Uri.encode(cacheResult.stamp)}"
+        created.loadUrl(versionedUrl)
         return created
     }
 
+    fun loadSavedAccentTheme(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return SplashAccentPalette.normalizeThemeId(prefs.getString(KEY_ACCENT_THEME, null))
+    }
+
     fun setUiVisible(visible: Boolean) {
-        isUiVisible = visible
-        if (visible) {
+        if (resumeCoordinator.onUiVisibleChanged(visible)) {
             resumeBridge()
         }
     }
 
     fun resumeBridge() {
-        if (!pageLoaded) return
+        if (!resumeCoordinator.pageLoaded) return
         val bridge = nativeBridge ?: return
         if (!bridge.hasAdapter()) return
         mainHandler.post {
             val view = webView ?: return@post
-            if (!pageLoaded) return@post
+            if (!resumeCoordinator.pageLoaded) return@post
             view.evaluateJavascript(
                 "window.__SANTA_FE_NATIVE_RESUME__ && window.__SANTA_FE_NATIVE_RESUME__()",
                 null,
@@ -100,10 +150,112 @@ object ObdSession {
 
     fun hasAdapter(): Boolean = nativeBridge?.hasAdapter() == true
 
+    /** Requests navigation to a dashboard tab; delivered now or queued until the page is ready. */
+    fun requestOpenTab(tabId: String) {
+        val normalized = tabId.trim()
+        if (normalized.isEmpty()) return
+        mainHandler.post {
+            checkMainThread()
+            pendingTab = normalized
+            deliverPendingTab()
+        }
+    }
+
+    private fun deliverPendingTab() {
+        checkMainThread()
+        val tab = pendingTab ?: return
+        val view = webView ?: return
+        if (!isPageFinished) return
+        pendingTab = null
+        val literal = JSONObject.quote(tab)
+        view.evaluateJavascript(
+            "(function(){try{var t=$literal;" +
+                "if(typeof window.__SANTA_FE_OPEN_TAB__==='function'){window.__SANTA_FE_OPEN_TAB__(t);return 'delivered';}" +
+                "window.__SANTA_FE_PENDING_TAB__=t;return 'queued';}catch(e){return 'error:'+e;}})()",
+            null,
+        )
+    }
+
+    /** Notifies the web layer that the pill content mode was cycled natively; delivered now or queued until ready. */
+    fun notifyPillModeChanged(mode: String) {
+        val normalized = mode.trim()
+        if (normalized.isEmpty()) return
+        mainHandler.post {
+            checkMainThread()
+            pendingPillMode = normalized
+            deliverPendingPillMode()
+        }
+    }
+
+    private fun deliverPendingPillMode() {
+        checkMainThread()
+        val mode = pendingPillMode ?: return
+        val view = webView ?: return
+        if (!isPageFinished) return
+        pendingPillMode = null
+        val literal = JSONObject.quote(mode)
+        view.evaluateJavascript(
+            "(function(){try{var m=$literal;" +
+                "if(typeof window.__SANTA_FE_PILL_MODE_CHANGED__==='function'){window.__SANTA_FE_PILL_MODE_CHANGED__(m);return 'delivered';}" +
+                "window.__SANTA_FE_PENDING_PILL_MODE__=m;return 'queued';}catch(e){return 'error:'+e;}})()",
+            null,
+        )
+    }
+
     private fun onEngineState(active: Boolean) {
         if (engineActive == active) return
         engineActive = active
         mainHandler.post { engineStateListener?.run() }
+    }
+
+    private fun onWebAppReady() {
+        isAppReady = true
+        loadProgress = 100
+        mainHandler.post {
+            deliverPendingTab()
+            deliverPendingPillMode()
+            val listener = startupListener
+            if (listener != null) {
+                listener.onAppReady()
+            } else {
+                notifySplashDismissed()
+            }
+        }
+    }
+
+    fun notifySplashDismissed() {
+        mainHandler.post {
+            val view = webView ?: return@post
+            view.evaluateJavascript(
+                "window.__SANTA_FE_SPLASH_DISMISSED__ && window.__SANTA_FE_SPLASH_DISMISSED__()",
+                null,
+            )
+        }
+    }
+
+    private fun onAccentThemeChanged(appContext: Context, rawThemeId: String) {
+        val normalized = SplashAccentPalette.normalizeThemeId(rawThemeId)
+        appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACCENT_THEME, normalized)
+            .apply()
+        mainHandler.post { startupListener?.onAccentThemeChanged(normalized) }
+    }
+
+    private fun saveHoursBackup(appContext: Context, json: String): Boolean {
+        return appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HOURS_BACKUP, json)
+            .commit()
+    }
+
+    private fun loadHoursBackup(appContext: Context): String {
+        return appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_HOURS_BACKUP, "")
+            .orEmpty()
     }
 
     /**
@@ -114,7 +266,7 @@ object ObdSession {
         checkMainThread()
         val view = webView ?: return
         // Persist hours first; evaluateJavascript is async, so destroy is delayed.
-        if (pageLoaded) {
+        if (resumeCoordinator.pageLoaded) {
             view.evaluateJavascript(
                 "window.__SANTA_FE_FLUSH_HOURS__ && window.__SANTA_FE_FLUSH_HOURS__()",
                 null,
@@ -126,15 +278,19 @@ object ObdSession {
             nativeBridge?.dispose()
             nativeBridge = null
             webView = null
-            pageLoaded = false
+            resumeCoordinator.resetSession()
+            loadProgress = 0
+            isPageFinished = false
+            isAppReady = false
             engineActive = false
+            pendingPillMode = null
             (view.parent as? android.view.ViewGroup)?.removeView(view)
             view.destroy()
         }, SHUTDOWN_FLUSH_DELAY_MS)
     }
 
     fun flushHours() {
-        if (!pageLoaded) return
+        if (!resumeCoordinator.pageLoaded) return
         mainHandler.post {
             val view = webView ?: return@post
             view.evaluateJavascript(
@@ -145,29 +301,40 @@ object ObdSession {
     }
 
     private fun deliverNativeResult(requestId: String, ok: Boolean, payload: String) {
-        if (!pageLoaded) return
         val idLiteral = JSONObject.quote(requestId)
         val okLiteral = if (ok) "true" else "false"
         val payloadLiteral = JSONObject.quote(payload)
+        val schedulePermissionRetry = !ok && resumeCoordinator.consumeDeferredPermissionRetry()
+        if (ok) {
+            resumeCoordinator.onConnectSucceeded()
+        }
         mainHandler.post {
             val view = webView ?: return@post
             view.evaluateJavascript(
                 "window.__SANTA_FE_NATIVE_CALLBACK__ && window.__SANTA_FE_NATIVE_CALLBACK__($idLiteral, $okLiteral, $payloadLiteral)",
                 null,
             )
+            if (schedulePermissionRetry) {
+                mainHandler.postDelayed({ resumeBridge() }, PERMISSION_RETRY_DELAY_MS)
+            }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(context: Context, loader: WebViewAssetLoader): WebView {
+    private fun createWebView(
+        context: Context,
+        loader: WebViewAssetLoader,
+        clearHttpCache: Boolean,
+    ): WebView {
         if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
         return WebView(context).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(SplashAccentPalette.SPLASH_BACKGROUND_ARGB)
             overScrollMode = View.OVER_SCROLL_NEVER
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.mediaPlaybackRequiresUserGesture = false
             settings.textZoom = 100
             settings.builtInZoomControls = false
@@ -175,12 +342,28 @@ object ObdSession {
             settings.setSupportZoom(false)
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            if (clearHttpCache) {
+                clearCache(true)
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    val clamped = newProgress.coerceIn(0, 100)
+                    if (clamped > loadProgress) {
+                        loadProgress = clamped
+                    }
+                    startupListener?.onWebViewProgress(clamped)
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,
                 ): WebResourceResponse? {
-                    return loader.shouldInterceptRequest(request.url)
+                    val response = loader.shouldInterceptRequest(request.url) ?: return null
+                    val headers = HashMap<String, String>(response.responseHeaders ?: emptyMap())
+                    headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+                    response.responseHeaders = headers
+                    return response
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -191,8 +374,13 @@ object ObdSession {
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
-                    pageLoaded = true
-                    resumeBridge()
+                    isPageFinished = true
+                    startupListener?.onPageFinished()
+                    deliverPendingTab()
+                    deliverPendingPillMode()
+                    if (resumeCoordinator.onPageLoaded()) {
+                        resumeBridge()
+                    }
                 }
             }
         }

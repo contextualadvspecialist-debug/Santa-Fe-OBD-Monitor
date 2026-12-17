@@ -234,8 +234,13 @@ export class Elm327Client {
     this.emitLog("TX", cleanCmd);
 
     const transport = this.transportProvider();
-    await transport.write(`${cleanCmd}\r`);
-    const rawWithPrompt = await transport.readUntilPrompt(">", timeoutMs);
+    const rawWithPrompt =
+      typeof transport.transact === "function"
+        ? await transport.transact(`${cleanCmd}\r`, ">", timeoutMs)
+        : await (async () => {
+            await transport.write(`${cleanCmd}\r`);
+            return transport.readUntilPrompt(">", timeoutMs);
+          })();
     const cleaned = cleanElmResponse(rawWithPrompt, cleanCmd);
 
     this.emitLog("RX", cleaned.length === 0 ? "(пусто)" : cleaned);

@@ -1,3 +1,4 @@
+import { getNativeBridgeApi } from '../data/transport/NativeBridgeTransport';
 import type {
   CustomTelemetryFont,
   DashboardSettings,
@@ -10,7 +11,11 @@ import {
   DEFAULT_SETTINGS,
   ICON_STYLE_OPTIONS,
   isValidAccentTheme,
+  isValidFloatingPillContentMode,
+  isValidFloatingPillTheme,
+  isValidFloatingPillVisibility,
   isValidOilLimitHours,
+  isValidWarmupTargetTempC,
 } from './telemetry';
 
 const VALID_ICON_STYLE_IDS = new Set(ICON_STYLE_OPTIONS.map((i) => i.id));
@@ -19,6 +24,7 @@ const KEYS = {
   hours: 'santafe_obd_hours_v1',
   settings: 'santafe_obd_settings_v1',
   customFonts: 'santafe_obd_custom_fonts_v1',
+  chromeHidden: 'santafe_obd_chrome_hidden_v1',
 } as const;
 
 function safeRead<T>(key: string, fallback: T): T {
@@ -76,26 +82,128 @@ function nonNegativeFinite(value: unknown): number {
     : 0;
 }
 
-export function loadEngineHours(): EngineHoursState {
-  const saved = safeRead<EngineHoursState>(KEYS.hours, DEFAULT_ENGINE_HOURS);
-  if (typeof saved?.currentHours !== 'number' || !Array.isArray(saved?.journal)) {
-    return DEFAULT_ENGINE_HOURS;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export function parseEngineHours(raw: unknown): EngineHoursState | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.currentHours !== 'number' || !Number.isFinite(raw.currentHours)) {
+    return null;
   }
+  if (!Array.isArray(raw.journal)) {
+    return null;
+  }
+  const limitHours =
+    typeof raw.limitHours === 'number' && isValidOilLimitHours(raw.limitHours)
+      ? raw.limitHours
+      : DEFAULT_OIL_LIMIT_HOURS;
+  const intervalStartDate =
+    typeof raw.intervalStartDate === 'string' && raw.intervalStartDate.length > 0
+      ? raw.intervalStartDate
+      : DEFAULT_ENGINE_HOURS.intervalStartDate;
+
   return {
-    ...saved,
-    currentHours: nonNegativeFinite(saved.currentHours),
-    limitHours: isValidOilLimitHours(saved.limitHours)
-      ? saved.limitHours
-      : DEFAULT_OIL_LIMIT_HOURS,
-    intervalDistanceKm: nonNegativeFinite(saved.intervalDistanceKm),
-    intervalColdHours: nonNegativeFinite(saved.intervalColdHours),
-    intervalIdleHours: nonNegativeFinite(saved.intervalIdleHours),
-    intervalRunningHours: nonNegativeFinite(saved.intervalRunningHours),
+    ...DEFAULT_ENGINE_HOURS,
+    currentHours: nonNegativeFinite(raw.currentHours),
+    limitHours,
+    intervalStartDate,
+    journal: raw.journal,
+    intervalDistanceKm: nonNegativeFinite(raw.intervalDistanceKm),
+    intervalColdHours: nonNegativeFinite(raw.intervalColdHours),
+    intervalIdleHours: nonNegativeFinite(raw.intervalIdleHours),
+    intervalRunningHours: nonNegativeFinite(raw.intervalRunningHours),
   };
+}
+
+function parseJsonSafely(raw: string | null | undefined): unknown {
+  if (!raw || raw.trim().length === 0) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function serializeHoursBackupEnvelope(
+  state: EngineHoursState,
+  savedAtMs: number = Date.now(),
+): string {
+  return JSON.stringify({
+    savedAt: savedAtMs,
+    engineHours: state,
+  });
+}
+
+export function parseHoursBackupEnvelope(raw: string | null | undefined): EngineHoursState | null {
+  const parsed = parseJsonSafely(raw);
+  if (!isRecord(parsed)) return null;
+  return parseEngineHours(parsed.engineHours);
+}
+
+/**
+ * Resolves persisted engine hours between primary `localStorage` and the native SharedPreferences
+ * backup. Restores from backup ONLY when `localStorage` is missing/invalid or when the backup
+ * holds strictly greater `currentHours` — never overwriting a fresher local value.
+ */
+export function resolveEngineHoursWithBackup(
+  localRaw: string | null | undefined,
+  backupRaw: string | null | undefined,
+): { state: EngineHoursState; restoredFromBackup: boolean } {
+  const local = parseEngineHours(parseJsonSafely(localRaw));
+  const backup = parseHoursBackupEnvelope(backupRaw);
+
+  if (local === null) {
+    if (backup !== null) {
+      return { state: backup, restoredFromBackup: true };
+    }
+    return { state: DEFAULT_ENGINE_HOURS, restoredFromBackup: false };
+  }
+
+  if (backup !== null && backup.currentHours > local.currentHours) {
+    return { state: backup, restoredFromBackup: true };
+  }
+
+  return { state: local, restoredFromBackup: false };
+}
+
+export function loadEngineHours(): EngineHoursState {
+  let localRaw: string | null = null;
+  try {
+    localRaw =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(KEYS.hours)
+        : null;
+  } catch {
+    localRaw = null;
+  }
+
+  let backupRaw: string | null = null;
+  try {
+    backupRaw = getNativeBridgeApi()?.loadHoursBackup?.() ?? null;
+  } catch {
+    backupRaw = null;
+  }
+
+  const { state, restoredFromBackup } = resolveEngineHoursWithBackup(localRaw, backupRaw);
+  if (restoredFromBackup) {
+    saveEngineHours(state);
+  }
+  return state;
 }
 
 export function saveEngineHours(state: EngineHoursState): StorageWriteResult {
   return safeWrite(KEYS.hours, state);
+}
+
+export function saveEngineHoursBackup(state: EngineHoursState): boolean {
+  try {
+    const api = getNativeBridgeApi();
+    if (!api?.saveHoursBackup) return false;
+    return api.saveHoursBackup(serializeHoursBackupEnvelope(state));
+  } catch {
+    return false;
+  }
 }
 
 export function loadCustomFonts(): CustomTelemetryFont[] {
@@ -129,6 +237,39 @@ export function loadSettings(
   if (!isValidAccentTheme(merged.accentTheme)) {
     merged.accentTheme = DEFAULT_SETTINGS.accentTheme;
   }
+  if (typeof merged.floatingPillEnabled !== 'boolean') {
+    merged.floatingPillEnabled = DEFAULT_SETTINGS.floatingPillEnabled;
+  }
+  if (!isValidFloatingPillTheme(merged.floatingPillTheme)) {
+    merged.floatingPillTheme = DEFAULT_SETTINGS.floatingPillTheme;
+  }
+  if (!isValidFloatingPillVisibility(merged.floatingPillVisibility)) {
+    merged.floatingPillVisibility = DEFAULT_SETTINGS.floatingPillVisibility;
+  }
+  if (!isValidFloatingPillContentMode(merged.floatingPillContentMode)) {
+    merged.floatingPillContentMode = DEFAULT_SETTINGS.floatingPillContentMode;
+  }
+  if (typeof merged.floatingPillLongPressCycle !== 'boolean') {
+    merged.floatingPillLongPressCycle = DEFAULT_SETTINGS.floatingPillLongPressCycle;
+  }
+  if (typeof merged.floatingPillAlertEscalation !== 'boolean') {
+    merged.floatingPillAlertEscalation = DEFAULT_SETTINGS.floatingPillAlertEscalation;
+  }
+  if (typeof merged.floatingPillAlertSound !== 'boolean') {
+    merged.floatingPillAlertSound = DEFAULT_SETTINGS.floatingPillAlertSound;
+  }
+  if (typeof merged.floatingPillFuelAlertSound !== 'boolean') {
+    merged.floatingPillFuelAlertSound = DEFAULT_SETTINGS.floatingPillFuelAlertSound;
+  }
+  if (typeof merged.warmupNotifyEnabled !== 'boolean') {
+    merged.warmupNotifyEnabled = DEFAULT_SETTINGS.warmupNotifyEnabled;
+  }
+  if (!isValidWarmupTargetTempC(merged.warmupTargetTempC)) {
+    merged.warmupTargetTempC = DEFAULT_SETTINGS.warmupTargetTempC;
+  }
+  if (typeof merged.warmupSoundEnabled !== 'boolean') {
+    merged.warmupSoundEnabled = DEFAULT_SETTINGS.warmupSoundEnabled;
+  }
   merged.tempStyle = 'column-trend';
   merged.fullscreenVariant = 'dual-dials';
   return merged;
@@ -136,4 +277,13 @@ export function loadSettings(
 
 export function saveSettings(settings: DashboardSettings): StorageWriteResult {
   return safeWrite(KEYS.settings, settings);
+}
+
+export function loadChromeHidden(): boolean {
+  const saved = safeRead<unknown>(KEYS.chromeHidden, false);
+  return saved === true;
+}
+
+export function saveChromeHidden(hidden: boolean): StorageWriteResult {
+  return safeWrite(KEYS.chromeHidden, hidden);
 }

@@ -62,6 +62,9 @@ class NativeObdBridgeTest {
         @Volatile
         var blockRead = false
 
+        @Volatile
+        var nextReadResponse = ""
+
         val readStarted = CountDownLatch(1)
         val readCancelled = CountDownLatch(1)
 
@@ -79,7 +82,7 @@ class NativeObdBridgeTest {
         }
 
         override suspend fun readUntilPrompt(prompt: Char, timeoutMs: Long): String {
-            if (!blockRead) return ""
+            if (!blockRead) return nextReadResponse
             readStarted.countDown()
             return suspendCancellableCoroutine<String> { continuation ->
                 continuation.invokeOnCancellation {
@@ -178,5 +181,86 @@ class NativeObdBridgeTest {
         } finally {
             bridge.dispose()
         }
+    }
+
+    @Test
+    fun `hours backup methods round-trip valid JSON and reject blank payloads`() {
+        val transport = FakeTransport()
+        val bridge = NativeObdBridge(transport) { _, _, _ -> }
+        var stored = ""
+        bridge.onSaveHoursBackup = { json ->
+            stored = json
+            true
+        }
+        bridge.onLoadHoursBackup = { stored }
+        try {
+            assertFalse(bridge.saveHoursBackup(""))
+            assertFalse(bridge.saveHoursBackup("   "))
+            assertEquals("", bridge.loadHoursBackup())
+
+            val payload = """{"savedAt":1700000000,"engineHours":{"currentHours":123.4,"journal":[]}}"""
+            assertTrue(bridge.saveHoursBackup(payload))
+            assertEquals(payload, bridge.loadHoursBackup())
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `transact enforces read-only policy and executes write plus read atomically`() {
+        val transport = FakeTransport().apply {
+            nextReadResponse = "7E8 04 41 0C 0B B8\r>"
+        }
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            bridge.transact("tx-blocked", "04\r", ">", 1000)
+            val blocked = callbacks.await("tx-blocked")
+            assertFalse(blocked.ok)
+            assertTrue(blocked.payload.contains("read-only"))
+            assertTrue(transport.written.isEmpty())
+
+            bridge.transact("tx-ok", "010C\r", ">", 1000)
+            val ok = callbacks.await("tx-ok")
+            assertTrue(ok.ok)
+            assertEquals("7E8 04 41 0C 0B B8\r>", ok.payload)
+            assertEquals(listOf("010C\r"), transport.written)
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `disconnect cancels pending transact with unified cancel message`() {
+        val transport = FakeTransport().apply { blockRead = true }
+        val callbacks = RecordingCallbacks()
+        val bridge = NativeObdBridge(transport, callbacks::onResult)
+        try {
+            bridge.transact("tx-cancel", "010C\r", ">", 2000)
+            assertTrue(transport.readStarted.await(2, TimeUnit.SECONDS))
+
+            bridge.disconnect("disc-tx")
+            val disc = callbacks.await("disc-tx")
+            assertTrue(disc.ok)
+
+            val cancelled = callbacks.await("tx-cancel")
+            assertFalse(cancelled.ok)
+            assertEquals("Чтение ответа ELM327 отменено", cancelled.payload)
+            assertTrue(transport.readCancelled.await(1, TimeUnit.SECONDS))
+            assertEquals(listOf("010C\r"), transport.written)
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `shareTripFile sanitizes file names and rejects missing context`() {
+        assertEquals("santafe-log-2026-12-17-21-10.csv", NativeObdBridge.sanitizeShareFileName(" santafe-log-2026-12-17-21-10.csv "))
+        assertEquals("passwd", NativeObdBridge.sanitizeShareFileName("../../etc/passwd"))
+        assertEquals("a_b.csv", NativeObdBridge.sanitizeShareFileName("a b.csv"))
+        assertEquals("___.csv", NativeObdBridge.sanitizeShareFileName("лог.csv"))
+        assertEquals("santafe-trip.csv", NativeObdBridge.sanitizeShareFileName("..."))
+        assertFalse(NativeObdBridge(FakeTransport(), { _, _, _ -> }).shareTripFile("a.csv", "text/csv", "QQ=="))
+        assertFalse(NativeObdBridge(FakeTransport(), { _, _, _ -> }).shareTripFile("a.csv", "text/csv", ""))
     }
 }

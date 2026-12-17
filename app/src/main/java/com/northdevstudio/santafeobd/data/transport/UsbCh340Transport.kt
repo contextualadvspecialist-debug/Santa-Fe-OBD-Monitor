@@ -30,6 +30,7 @@ import java.io.IOException
 class UsbCh340Transport(
     private val context: Context,
     private val allowPermissionPrompt: () -> Boolean = { true },
+    private val onPermissionPromptSuppressed: () -> Unit = {},
 ) : ObdTransport, UsbBridgeTransport {
 
     companion object {
@@ -89,6 +90,7 @@ class UsbCh340Transport(
         val device = driver.device
         if (!usbManager.hasPermission(device)) {
             if (!allowPermissionPrompt()) {
+                onPermissionPromptSuppressed()
                 return@withContext Result.failure(
                     SecurityException("Нет разрешения Android на доступ к USB-адаптеру.")
                 )

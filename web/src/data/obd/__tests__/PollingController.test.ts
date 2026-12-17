@@ -7,7 +7,16 @@ import type { ObdTransport } from "../../transport/ObdTransport";
 class ScriptedTransport implements ObdTransport {
   private connected = false;
   private lastCommand = "";
-  public state = { rpm: 900, ecuVoltageV: 14.0, atrvV: 13.8 };
+  public state = {
+    rpm: 900,
+    ecuVoltageV: 14.0,
+    atrvV: 13.8,
+    stftByte: 0x80,
+    ltftByte: 0x80,
+    fuelStatusByte: 0x02,
+    iatByte: 0x44,
+  };
+  public noDataPids = new Set<string>();
   public engineOff = false;
   public connectCount = 0;
   public disconnectCount = 0;
@@ -46,6 +55,22 @@ class ScriptedTransport implements ObdTransport {
     }
     if (cmd.startsWith("AT")) {
       return "OK>";
+    }
+    if (this.noDataPids.has(cmd)) {
+      return "NO DATA>";
+    }
+    const oneByte = (value: number): string => value.toString(16).toUpperCase().padStart(2, "0");
+    if (cmd === "0106") {
+      return `7E8 03 41 06 ${oneByte(this.state.stftByte)} 00 00 00 00>`;
+    }
+    if (cmd === "0107") {
+      return `7E8 03 41 07 ${oneByte(this.state.ltftByte)} 00 00 00 00>`;
+    }
+    if (cmd === "0103") {
+      return `7E8 03 41 03 ${oneByte(this.state.fuelStatusByte)} 00 00 00 00>`;
+    }
+    if (cmd === "010F") {
+      return `7E8 03 41 0F ${oneByte(this.state.iatByte)} 00 00 00 00>`;
     }
     if (cmd === "010C") {
       if (this.engineOff) {
@@ -408,7 +433,16 @@ describe("PollingController", () => {
     controller.stop();
     await Promise.resolve();
 
-    const slowCommands = new Set(["0105", "2101", "011F", "0142", "ATRV"]);
+    const slowCommands = new Set([
+      "0105",
+      "2101",
+      "011F",
+      "0142",
+      "0107",
+      "0103",
+      "010F",
+      "ATRV",
+    ]);
     const cycleStarts = transport.commands
       .map((cmd, idx) => (cmd === "ATSH 7E1" ? idx : -1))
       .filter((idx) => idx >= 0);
@@ -419,8 +453,43 @@ describe("PollingController", () => {
       expect(cycle[1]).toBe("21A0");
       expect(cycle).toContain("010C");
       expect(cycle).toContain("010D");
+      expect(cycle).toContain("0106");
       const slowInCycle = cycle.filter((cmd) => slowCommands.has(cmd));
       expect(slowInCycle.length).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("publishes STFT, LTFT, fuel system status and IAT, clearing a field on NO DATA", async () => {
+    vi.useFakeTimers();
+    const transport = new ScriptedTransport();
+    transport.state.stftByte = 0x90; // +12.5 %
+    transport.state.ltftByte = 0x70; // -12.5 %
+    transport.state.fuelStatusByte = 0x02; // closed loop
+    transport.state.iatByte = 0x44; // +28 °C
+    const elm = new Elm327Client(() => transport);
+    const controller = new PollingController(() => transport, elm, {
+      baudRate: 38400,
+      enableEcoPids: false,
+      tcuConfig: DEFAULT_TCU_CONFIG,
+    });
+
+    controller.start();
+    await vi.advanceTimersByTimeAsync(600);
+    let snapshot = controller.getTelemetrySnapshot();
+    expect(snapshot.stftPct).toBeCloseTo(12.5, 1);
+    expect(snapshot.ltftPct).toBeCloseTo(-12.5, 1);
+    expect(snapshot.fuelSystemStatus).toBe("closed");
+    expect(snapshot.intakeAirTempC).toBe(28);
+
+    transport.noDataPids.add("0107");
+    await vi.advanceTimersByTimeAsync(2700);
+    snapshot = controller.getTelemetrySnapshot();
+    expect(snapshot.ltftPct).toBeNull();
+    expect(snapshot.stftPct).toBeCloseTo(12.5, 1);
+    expect(snapshot.fuelSystemStatus).toBe("closed");
+    expect(snapshot.intakeAirTempC).toBe(28);
+
+    controller.stop();
+    await Promise.resolve();
   });
 });

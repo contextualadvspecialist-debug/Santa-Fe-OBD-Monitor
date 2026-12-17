@@ -3,20 +3,25 @@ import type {
   EngineHoursState,
   TelemetryData,
 } from '../../types/dashboard';
+import type { LiveTelemetryStore } from '../../utils/liveTelemetryStore';
 import { DashDualDials } from './DashDualDials';
 
 interface FullscreenDashboardHostProps {
   telemetry: TelemetryData;
+  liveTelemetryStore?: LiveTelemetryStore;
   engineHours: EngineHoursState;
   settings: DashboardSettings;
   resolvedTheme: 'dark' | 'light';
+  ceremonyReady?: boolean;
 }
 
 export function FullscreenDashboardHost({
   telemetry,
+  liveTelemetryStore,
   engineHours,
   settings,
   resolvedTheme,
+  ceremonyReady = true,
 }: FullscreenDashboardHostProps) {
   return (
     <div
@@ -26,9 +31,11 @@ export function FullscreenDashboardHost({
     >
       <DashDualDials
         telemetry={telemetry}
+        liveTelemetryStore={liveTelemetryStore}
         engineHours={engineHours}
         settings={settings}
         resolvedTheme={resolvedTheme}
+        ceremonyReady={ceremonyReady}
       />
     </div>
   );

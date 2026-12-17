@@ -5,6 +5,16 @@ export const DUAL_DIAL_START_DEG = 135;
 export const DUAL_DIAL_SWEEP_DEG = 270;
 export const DUAL_DIAL_END_DEG = DUAL_DIAL_START_DEG + DUAL_DIAL_SWEEP_DEG; // 405
 
+/** Native 60 Hz VSync cadence (0 = no artificial timer gate that could beat against 16.67 ms VSync). */
+export const DIAL_FRAME_INTERVAL_MS = 0;
+/** Continuous sub-pixel angle output (0 = no coarse stepping; formatting uses 0.01° precision). */
+export const DIAL_ANGLE_STEP_DEG = 0;
+
+/** Idle deadband thresholds applied ONLY once a spring has settled (absorbs ECU idle jitter). */
+export const RPM_IDLE_DEADBAND_RATIO = 16 / 8000;
+export const SPEED_IDLE_DEADBAND_RATIO = 0.5 / 240;
+export const LOAD_IDLE_DEADBAND_PCT = 0.6;
+
 export const WELCOME_CEREMONY_DURATION_MS = 1850;
 
 export interface RgbColor {
@@ -27,13 +37,13 @@ export interface SpringConfig {
 export const NEEDLE_SPRING_CONFIG: SpringConfig = {
   stiffness: 220,
   damping: 28,
-  precision: 0.0005,
+  precision: 0.0012,
 };
 
 export const BAR_SPRING_CONFIG: SpringConfig = {
   stiffness: 185,
   damping: 25.5,
-  precision: 0.002,
+  precision: 0.08,
 };
 
 export function createSpringState(initialValue: number): SpringState {
@@ -85,6 +95,97 @@ export function stepSpring(
 export function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value));
+}
+
+export function quantizeDialAngle(
+  angleDeg: number,
+  stepDeg = DIAL_ANGLE_STEP_DEG,
+): number {
+  if (!Number.isFinite(angleDeg) || stepDeg <= 0) return angleDeg;
+  return Math.round(angleDeg / stepDeg) * stepDeg;
+}
+
+export function shouldRenderDialFrame(
+  nowMs: number,
+  lastRenderAtMs: number | null,
+  minIntervalMs = DIAL_FRAME_INTERVAL_MS,
+): boolean {
+  if (minIntervalMs <= 0 || lastRenderAtMs === null) return true;
+  return nowMs - lastRenderAtMs >= minIntervalMs;
+}
+
+/**
+ * Suppresses micro-jitter (e.g. ±5..15 RPM G4KE idle wander) ONLY when the spring is already
+ * settled at rest so the rAF loop can sleep cleanly. While moving (`!isSettled`) or returning
+ * to exact zero, updates pass through immediately with zero lag.
+ */
+export function applySettledDeadband(
+  currentTarget: number,
+  incomingTarget: number,
+  isSettled: boolean,
+  threshold: number,
+): number {
+  if (!Number.isFinite(incomingTarget)) return currentTarget;
+  if (!isSettled || threshold <= 0) return incomingTarget;
+  if (incomingTarget === 0 && currentTarget !== 0) return 0;
+  if (Math.abs(incomingTarget - currentTarget) < threshold) {
+    return currentTarget;
+  }
+  return incomingTarget;
+}
+
+export function computeArcLength(
+  radius: number,
+  sweepDeg = DUAL_DIAL_SWEEP_DEG,
+): number {
+  return Number((2 * Math.PI * radius * (Math.abs(sweepDeg) / 360)).toFixed(2));
+}
+
+export interface ArcDashSpec {
+  visible: boolean;
+  dasharray: string;
+  dashoffset: string;
+}
+
+/**
+ * Computes stroke-dasharray / stroke-dashoffset (always non-negative) for rendering
+ * an arbitrary [startRatio..endRatio] sub-arc on a static full-sweep SVG path without
+ * rewriting the `d` attribute or transforming multiple trail paths.
+ */
+export function computeArcDash(
+  totalLength: number,
+  startRatio: number,
+  endRatio: number,
+): ArcDashSpec {
+  const s = clamp01(startRatio);
+  const e = clamp01(endRatio);
+  const gapLen = totalLength + 20;
+  const segLen = (e - s) * totalLength;
+
+  if (!Number.isFinite(totalLength) || totalLength <= 0 || segLen <= 0.5) {
+    return {
+      visible: false,
+      dasharray: `${totalLength.toFixed(2)} ${gapLen.toFixed(2)}`,
+      dashoffset: totalLength.toFixed(2),
+    };
+  }
+
+  const startLen = s * totalLength;
+  if (startLen <= 0.05) {
+    return {
+      visible: true,
+      dasharray: `${totalLength.toFixed(2)} ${gapLen.toFixed(2)}`,
+      dashoffset: Math.max(0, totalLength * (1 - e)).toFixed(2),
+    };
+  }
+
+  const period = segLen + gapLen;
+  const offset = Math.max(0, period - startLen);
+  return {
+    visible: true,
+    dasharray: `${segLen.toFixed(2)} ${gapLen.toFixed(2)}`,
+    dashoffset: offset.toFixed(2),
+  };
 }
 
 export function lerp(a: number, b: number, t: number): number {
@@ -150,6 +251,31 @@ const SPORT_AMBER_DARK: RgbColor = { r: 245, g: 158, b: 11 };
 const SPORT_CRIMSON_DARK: RgbColor = { r: 239, g: 68, b: 68 };
 const SPORT_AMBER_LIGHT: RgbColor = { r: 217, g: 119, b: 6 };
 const SPORT_CRIMSON_LIGHT: RgbColor = { r: 220, g: 38, b: 38 };
+const RUBY_BASE_DARK: RgbColor = { r: 190, g: 24, b: 56 };
+const RUBY_BASE_LIGHT: RgbColor = { r: 190, g: 18, b: 60 };
+const RUBY_HOT_DARK: RgbColor = { r: 255, g: 56, b: 78 };
+const RUBY_HOT_LIGHT: RgbColor = { r: 225, g: 29, b: 72 };
+
+export interface DualDialsAccentPalette {
+  accentBase: RgbColor;
+  sportAmber: RgbColor;
+  sportCrimson: RgbColor;
+  rubyBase: RgbColor;
+  rubyHot: RgbColor;
+}
+
+export function getDualDialsAccentPalette(
+  accentTheme: AccentTheme,
+  isDark: boolean,
+): DualDialsAccentPalette {
+  return {
+    accentBase: isDark ? DARK_ACCENT_RGB[accentTheme] : LIGHT_ACCENT_RGB[accentTheme],
+    sportAmber: isDark ? SPORT_AMBER_DARK : SPORT_AMBER_LIGHT,
+    sportCrimson: isDark ? SPORT_CRIMSON_DARK : SPORT_CRIMSON_LIGHT,
+    rubyBase: isDark ? RUBY_BASE_DARK : RUBY_BASE_LIGHT,
+    rubyHot: isDark ? RUBY_HOT_DARK : RUBY_HOT_LIGHT,
+  };
+}
 
 export interface DualDialsMood {
   /** 0..1 smooth blend from cool cruise accent to performance amber-red */
@@ -190,9 +316,10 @@ export function computeDualDialsMood(
   const shiftLightIntensity = Number(smoothstep(6350, 7100, rpm).toFixed(3));
   const isShiftPulseActive = rpm >= 6550;
 
-  const baseRgb = isDark ? DARK_ACCENT_RGB[accentTheme] : LIGHT_ACCENT_RGB[accentTheme];
-  const midWarm = isDark ? SPORT_AMBER_DARK : SPORT_AMBER_LIGHT;
-  const hotRed = isDark ? SPORT_CRIMSON_DARK : SPORT_CRIMSON_LIGHT;
+  const palette = getDualDialsAccentPalette(accentTheme, isDark);
+  const baseRgb = palette.accentBase;
+  const midWarm = palette.sportAmber;
+  const hotRed = palette.sportCrimson;
 
   // Two-stage blend: cool accent -> warm amber -> crimson red
   const accentRgb =
@@ -210,9 +337,7 @@ export function computeDualDialsMood(
       ? lerpRgb(accentRgb, hotRed, (redlineProximity - 0.72) / 0.28)
       : accentRgb;
 
-  const rubyBase: RgbColor = isDark ? { r: 190, g: 24, b: 56 } : { r: 190, g: 18, b: 60 };
-  const rubyHot: RgbColor = isDark ? { r: 255, g: 56, b: 78 } : { r: 225, g: 29, b: 72 };
-  const rubyRgb = lerpRgb(rubyBase, rubyHot, redlineProximity);
+  const rubyRgb = lerpRgb(palette.rubyBase, palette.rubyHot, redlineProximity);
 
   return {
     sportBlend,

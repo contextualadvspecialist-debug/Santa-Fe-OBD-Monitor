@@ -15,6 +15,8 @@ const PRIMARY_ITEMS: NavItem[] = [
   { id: 'transmission', label: 'АКПП', shortLabel: 'АКПП' },
   { id: 'hours', label: 'Моточасы', shortLabel: 'Часы' },
   { id: 'battery', label: 'АКБ', shortLabel: 'АКБ' },
+  { id: 'charts', label: 'Графики', shortLabel: 'Графики' },
+  { id: 'fuel', label: 'Топливо', shortLabel: 'Топливо' },
 ];
 
 const SETTINGS_ITEM: NavItem = {

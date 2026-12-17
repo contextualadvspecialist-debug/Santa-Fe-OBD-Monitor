@@ -21,6 +21,13 @@ export type GearState =
 
 export type SelectorState = "P" | "R" | "N" | "D" | "M" | "—";
 
+export type FuelSystemStatus =
+  | "open_cold"
+  | "closed"
+  | "open_load"
+  | "open_fault"
+  | "closed_fault";
+
 export interface TcuConfig {
   readonly header: string;
   readonly pid: string;
@@ -50,6 +57,10 @@ export interface TelemetryState {
   readonly crankMinVoltageV: number | null;
   readonly mapKpa: number | null;
   readonly engineLoadPct: number | null;
+  readonly stftPct: number | null;
+  readonly ltftPct: number | null;
+  readonly fuelSystemStatus: FuelSystemStatus | null;
+  readonly intakeAirTempC: number | null;
   readonly isAccStandby: boolean;
   readonly pollingHz: number;
   readonly lastError: string | null;

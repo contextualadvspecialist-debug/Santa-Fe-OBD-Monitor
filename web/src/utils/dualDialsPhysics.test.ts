@@ -1,16 +1,25 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import {
+  DIAL_ANGLE_STEP_DEG,
+  DIAL_FRAME_INTERVAL_MS,
   DUAL_DIAL_START_DEG,
+  DUAL_DIAL_SWEEP_DEG,
+  RPM_IDLE_DEADBAND_RATIO,
   WELCOME_CEREMONY_DURATION_MS,
+  applySettledDeadband,
   buildThermalArcLayout,
   buildTrailArcSegments,
+  computeArcDash,
+  computeArcLength,
   computeDualDialsMood,
   computeScaleProximity,
   computeThermalVisual,
   createSpringState,
   evaluateWelcomeCeremony,
   getDualThermalRangeSpec,
+  quantizeDialAngle,
+  shouldRenderDialFrame,
   stepSpring,
 } from './dualDialsPhysics';
 import { getAtfStatus, getCoolantStatus } from './telemetry';
@@ -178,4 +187,74 @@ test('evaluateWelcomeCeremony runs sequential wake-up, needle sweep, and complet
   const skipped = evaluateWelcomeCeremony(0, true);
   assert.equal(skipped.isComplete, true);
   assert.equal(skipped.liveBlend, 1);
+});
+
+test('native 60 Hz pacing avoids 33 ms VSync beat and applies idle deadband only when settled', () => {
+  // Default pacing is native VSync (0 ms artificial gate) and continuous sub-pixel angle (0 deg step)
+  assert.equal(DIAL_FRAME_INTERVAL_MS, 0);
+  assert.equal(DIAL_ANGLE_STEP_DEG, 0);
+  assert.equal(shouldRenderDialFrame(116, 100), true);
+  assert.equal(shouldRenderDialFrame(132.7, 100), true);
+  assert.equal(quantizeDialAngle(135.13), 135.13);
+
+  // Explicit step/interval overrides remain supported
+  assert.equal(quantizeDialAngle(135.13, 0.25), 135.25);
+  assert.equal(shouldRenderDialFrame(116, 100, 33), false);
+  assert.equal(shouldRenderDialFrame(133, 100, 33), true);
+
+  // Idle deadband absorbs small ECU wander (±10 RPM) ONLY when spring is settled
+  const idleBase = 700 / 8000;
+  const idleJitter = 710 / 8000;
+  assert.equal(
+    applySettledDeadband(idleBase, idleJitter, true, RPM_IDLE_DEADBAND_RATIO),
+    idleBase,
+  );
+  // While moving (not settled), every update passes through immediately with zero lag
+  assert.equal(
+    applySettledDeadband(idleBase, idleJitter, false, RPM_IDLE_DEADBAND_RATIO),
+    idleJitter,
+  );
+  // Larger throttle blip exceeds deadband even when settled
+  const throttleBlip = 760 / 8000;
+  assert.equal(
+    applySettledDeadband(idleBase, throttleBlip, true, RPM_IDLE_DEADBAND_RATIO),
+    throttleBlip,
+  );
+  // Exact zero always passes through so engine-off reaches 0 cleanly
+  assert.equal(
+    applySettledDeadband(10 / 8000, 0, true, RPM_IDLE_DEADBAND_RATIO),
+    0,
+  );
+});
+
+test('computeArcDash produces non-negative stroke-dashoffset geometry for active and trailing arcs', () => {
+  const innerLen = computeArcLength(102, DUAL_DIAL_SWEEP_DEG);
+  assert.ok(Math.abs(innerLen - 480.66) < 0.05);
+
+  // Hidden at zero / sub-pixel
+  const empty = computeArcDash(innerLen, 0, 0.0005);
+  assert.equal(empty.visible, false);
+
+  // Active inner arc from 0 to 50% keeps constant dasharray and shifts dashoffset to half length
+  const half = computeArcDash(innerLen, 0, 0.5);
+  assert.equal(half.visible, true);
+  assert.equal(half.dasharray, `${innerLen.toFixed(2)} ${(innerLen + 20).toFixed(2)}`);
+  assert.ok(Math.abs(Number(half.dashoffset) - innerLen * 0.5) < 0.05);
+
+  // Full active arc has 0 dashoffset
+  const full = computeArcDash(innerLen, 0, 1);
+  assert.equal(full.visible, true);
+  assert.equal(Number(full.dashoffset), 0);
+
+  // Trailing arc [0.50..0.65] has positive dashoffset and exact segment length
+  const trail = computeArcDash(innerLen, 0.5, 0.65);
+  assert.equal(trail.visible, true);
+  const [dashPart, gapPart] = trail.dasharray.split(' ').map(Number);
+  assert.ok(Math.abs(dashPart - innerLen * 0.15) < 0.05);
+  assert.ok(Math.abs(gapPart - (innerLen + 20)) < 0.05);
+  const offset = Number(trail.dashoffset);
+  assert.ok(offset > 0);
+  // Pattern wraps back to 0 right at startLen (0.5 * innerLen)
+  const period = dashPart + gapPart;
+  assert.ok(Math.abs((offset + innerLen * 0.5) - period) < 0.05);
 });

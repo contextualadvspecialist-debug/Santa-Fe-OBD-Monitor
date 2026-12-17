@@ -7,15 +7,16 @@ import type {
 } from 'react';
 import {
   Check,
-  Coffee,
   Droplet,
   Info,
   Minus,
   Monitor,
   Moon,
   Palette,
+  PictureInPicture2,
   Plus,
   RotateCcw,
+  Snowflake,
   Sun,
   Type,
   Wrench,
@@ -45,6 +46,8 @@ import {
 } from '../utils/telemetry';
 import { AutomotiveNavIcon } from './ui/NavIcons';
 import { SupportModal } from './settings/SupportModal';
+import { FloatingPillTab } from './settings/FloatingPillTab';
+import { WARMUP_TARGET_OPTIONS } from '../utils/warmupAlert';
 import './settings/settingsM3.css';
 
 interface SettingsScreenProps {
@@ -56,11 +59,21 @@ interface SettingsScreenProps {
   onRemoveCustomFont: (fontId: string) => void;
   oilLimitHours: number;
   onSaveOilLimit: (limitHours: number) => void;
+  currentHours: number;
+  isEcuLive: boolean;
+  coolantTempC: number | null;
+  atfTempC: number | null;
+  onTestWarmup?: () => void;
 }
 
-type SettingsTab = 'appearance' | 'typography' | 'thresholds';
+type SettingsTab = 'appearance' | 'typography' | 'thresholds' | 'pill';
 
-const TAB_ORDER: SettingsTab[] = ['appearance', 'typography', 'thresholds'];
+const TAB_ORDER: SettingsTab[] = [
+  'appearance',
+  'typography',
+  'thresholds',
+  'pill',
+];
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -114,6 +127,11 @@ export function SettingsScreen({
   onRemoveCustomFont,
   oilLimitHours,
   onSaveOilLimit,
+  currentHours,
+  isEcuLive,
+  coolantTempC,
+  atfTempC,
+  onTestWarmup,
 }: SettingsScreenProps) {
   const fontFileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
@@ -313,6 +331,20 @@ export function SettingsScreen({
             <Wrench aria-hidden="true" />
             <span>Пороги и ТО</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            id="sm3-tab-pill"
+            data-testid="settings-tab-pill"
+            aria-selected={activeTab === 'pill'}
+            aria-controls="sm3-panel-pill"
+            tabIndex={activeTab === 'pill' ? 0 : -1}
+            className="sm3-tab"
+            onClick={() => setActiveTab('pill')}
+          >
+            <PictureInPicture2 aria-hidden="true" />
+            <span>Плавающая панель</span>
+          </button>
         </div>
 
         <div className="sm3-topbar-actions">
@@ -322,8 +354,8 @@ export function SettingsScreen({
             onClick={() => setSupportOpen(true)}
             className="sm3-support-btn"
           >
-            <Coffee aria-hidden="true" />
-            <span>Поддержать</span>
+            <Info aria-hidden="true" />
+            <span>О приложении</span>
           </button>
 
           {confirmingSettingsReset ? (
@@ -1075,15 +1107,16 @@ export function SettingsScreen({
               </div>
             </section>
 
-            {/* Oil change interval */}
-            <section className="sm3-card">
-              <header className="sm3-card-header">
-                <h2 className="sm3-card-title">
-                  <Droplet aria-hidden="true" />
-                  <span>Интервал замены масла</span>
-                </h2>
-              </header>
-              <div className="sm3-oil-body">
+            {/* Oil change interval + winter warm-up signal */}
+            <div className="sm3-thresholds-side">
+              <section className="sm3-card sm3-oil-card">
+                <header className="sm3-card-header">
+                  <h2 className="sm3-card-title">
+                    <Droplet aria-hidden="true" />
+                    <span>Интервал замены масла</span>
+                  </h2>
+                </header>
+                <div className="sm3-oil-body">
                 <div className="sm3-oil-center">
                   <div className="sm3-oil-panel">
                     <p className="sm3-oil-caption">Быстрый выбор, моточасы</p>
@@ -1193,6 +1226,125 @@ export function SettingsScreen({
                 </div>
               </div>
             </section>
+
+            <section
+              className="sm3-card sm3-warmup-card"
+              data-testid="warmup-card"
+              aria-label="Зимний сигнал ДВС прогрет"
+            >
+              <header className="sm3-card-header sm3-warmup-header">
+                <h2 className="sm3-card-title sm3-warmup-title">
+                  <Snowflake aria-hidden="true" />
+                  <span>Зимний сигнал «ДВС прогрет»</span>
+                </h2>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.warmupNotifyEnabled}
+                  aria-label="Зимний сигнал «ДВС прогрет»"
+                  data-testid="warmup-enabled-toggle"
+                  onClick={() =>
+                    onUpdateSettings({
+                      warmupNotifyEnabled: !settings.warmupNotifyEnabled,
+                    })
+                  }
+                  className="sm3-warmup-switch"
+                >
+                  <span className="sm3-warmup-switch-thumb" aria-hidden="true" />
+                </button>
+              </header>
+
+              <div className="sm3-warmup-body">
+                <div
+                  className={`sm3-warmup-controls${
+                    settings.warmupNotifyEnabled ? '' : ' sm3-warmup-controls--off'
+                  }`}
+                >
+                  <div
+                    className="sm3-warmup-chips"
+                    role="group"
+                    aria-label="Порог температуры ОЖ"
+                  >
+                    <span className="sm3-warmup-prefix">Порог ОЖ:</span>
+                    {WARMUP_TARGET_OPTIONS.map((temp) => {
+                      const isActive = settings.warmupTargetTempC === temp;
+                      return (
+                        <button
+                          key={temp}
+                          type="button"
+                          data-testid={`warmup-target-${temp}`}
+                          aria-pressed={isActive}
+                          disabled={!settings.warmupNotifyEnabled}
+                          onClick={() =>
+                            onUpdateSettings({ warmupTargetTempC: temp })
+                          }
+                          className="sm3-warmup-chip sm3-warmup-chip--tab"
+                        >
+                          {temp} °C
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="sm3-warmup-actions">
+                    <button
+                      type="button"
+                      data-testid="warmup-sound-toggle"
+                      aria-pressed={settings.warmupSoundEnabled}
+                      disabled={!settings.warmupNotifyEnabled}
+                      onClick={() =>
+                        onUpdateSettings({
+                          warmupSoundEnabled: !settings.warmupSoundEnabled,
+                        })
+                      }
+                      className="sm3-warmup-chip"
+                    >
+                      <span aria-hidden="true">
+                        {settings.warmupSoundEnabled ? '🔊' : '🔇'}
+                      </span>
+                      <span>
+                        {settings.warmupSoundEnabled ? 'Звук' : 'Без звука'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="warmup-test-btn"
+                      onClick={() => onTestWarmup?.()}
+                      className="sm3-warmup-chip sm3-warmup-test-btn"
+                    >
+                      <span aria-hidden="true">🔔</span>
+                      <span>Тест</span>
+                    </button>
+                  </div>
+                </div>
+
+                <p className="sm3-warmup-note">
+                  Срабатывает <strong>1 раз</strong> после холодного пуска (ОЖ ≤ 25 °C) ·
+                  на пилюле поверх Навигатора и в TopBar.
+                </p>
+              </div>
+            </section>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'pill' && (
+          <div
+            className="sm3-panel sm3-panel--pill"
+            id="sm3-panel-pill"
+            role="tabpanel"
+            aria-labelledby="sm3-tab-pill"
+          >
+            <FloatingPillTab
+              settings={settings}
+              resolvedTheme={resolvedTheme}
+              currentHours={currentHours}
+              limitHours={oilLimitHours}
+              isEcuLive={isEcuLive}
+              coolantTempC={coolantTempC}
+              atfTempC={atfTempC}
+              onUpdateSettings={onUpdateSettings}
+            />
           </div>
         )}
       </div>

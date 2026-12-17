@@ -420,7 +420,98 @@ export function AutomotiveNavIcon({
         </svg>
       );
 
-    /* 7. НАСТРОЙКИ — Precision Cockpit Sliders */
+    /* 7. ГРАФИКИ — Telemetry Pulse Waveform inside a Chart Panel */
+    case 'charts':
+      if (isSolid) {
+        return (
+          <svg {...commonProps}>
+            <rect x="3.5" y="4.5" width="21" height="19" rx="4" fill="currentColor" />
+            <path
+              d="M6.4 15.2h3.8l2-4.6 3 8.6 2.2-5.4 1.6 1.4h2.6"
+              stroke={cutoutStroke}
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        );
+      }
+      return (
+        <svg {...commonProps}>
+          <rect
+            x="3.8"
+            y="4.8"
+            width="20.4"
+            height="18.4"
+            rx={isHud ? '2' : '4'}
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+            stroke="currentColor"
+            strokeWidth={outerStroke}
+          />
+          <path
+            d="M6.6 15.2h3.6l2-4.6 3 8.6 2.2-5.4 1.6 1.4h2.4"
+            stroke="currentColor"
+            strokeWidth={isHud ? innerStroke + 0.45 : outerStroke}
+            strokeLinecap={lineCap}
+            strokeLinejoin={lineJoin}
+          />
+          {isHud && (
+            <>
+              <path d="M7 8.4h5.2" stroke="currentColor" strokeWidth={innerStroke} />
+              <path d="M7 20.4h14" stroke="currentColor" strokeWidth={innerStroke} />
+            </>
+          )}
+        </svg>
+      );
+
+    /* 8. ТОПЛИВО — Fuel Droplet with Mixture Arc */
+    case 'fuel':
+      if (isSolid) {
+        return (
+          <svg {...commonProps}>
+            <path
+              d="M14 3.2c3.9 4.8 8 9.4 8 14a8 8 0 1 1-16 0c0-4.6 4.1-9.2 8-14Z"
+              fill="currentColor"
+            />
+            <path
+              d="M10.6 17.6a3.6 3.6 0 0 0 3.4 3.4"
+              stroke={cutoutStroke}
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+          </svg>
+        );
+      }
+      return (
+        <svg {...commonProps}>
+          {fillOpacity > 0 && (
+            <path
+              d="M14 3.2c3.9 4.8 8 9.4 8 14a8 8 0 1 1-16 0c0-4.6 4.1-9.2 8-14Z"
+              fill="currentColor"
+              fillOpacity={fillOpacity}
+            />
+          )}
+          <path
+            d="M14 3.2c3.9 4.8 8 9.4 8 14a8 8 0 1 1-16 0c0-4.6 4.1-9.2 8-14Z"
+            stroke="currentColor"
+            strokeWidth={outerStroke}
+            strokeLinecap={lineCap}
+            strokeLinejoin={lineJoin}
+          />
+          <path
+            d="M10.4 17.4a3.8 3.8 0 0 0 3.6 3.6"
+            stroke="currentColor"
+            strokeWidth={innerStroke}
+            strokeLinecap="round"
+          />
+          {isHud && (
+            <path d="M14 8.4v2.4" stroke="currentColor" strokeWidth={innerStroke} />
+          )}
+        </svg>
+      );
+
+    /* 9. НАСТРОЙКИ — Precision Cockpit Sliders */
     case 'settings':
       if (isSolid) {
         return (

@@ -1,3 +1,7 @@
+import type { FuelSystemStatus } from '../domain/model/types';
+
+export type { FuelSystemStatus };
+
 export type NavTabId =
   | 'home'
   | 'custom'
@@ -5,6 +9,8 @@ export type NavTabId =
   | 'transmission'
   | 'hours'
   | 'battery'
+  | 'charts'
+  | 'fuel'
   | 'settings';
 
 export type GearSelector = 'P' | 'R' | 'N' | 'D';
@@ -66,6 +72,7 @@ export type FrameMode = 'bezel' | 'fullscreen';
 export type ContrastMode = 'standard' | 'high';
 
 export interface TelemetryFieldAvailability {
+  speed?: boolean;
   rpm?: boolean;
   coolantTempC?: boolean;
   atfTempC?: boolean;
@@ -75,6 +82,10 @@ export interface TelemetryFieldAvailability {
   ecoActive?: boolean;
   selector?: boolean;
   tcc?: boolean;
+  stftPct?: boolean;
+  ltftPct?: boolean;
+  fuelSystemStatus?: boolean;
+  intakeAirTempC?: boolean;
 }
 
 export interface TelemetryData {
@@ -87,6 +98,10 @@ export interface TelemetryData {
   oilTempC: number;
   mapKpa: number;
   engineLoadPct: number;
+  stftPct: number | null;
+  ltftPct: number | null;
+  fuelSystemStatus: FuelSystemStatus | null;
+  intakeAirTempC: number | null;
   ecoActive: boolean;
   tccSlipRpm: number;
   tccLocked: boolean;
@@ -123,6 +138,11 @@ export interface EngineHoursState {
   intervalRunningHours?: number;
 }
 
+export type FloatingPillTheme = 'auto' | 'dark' | 'light' | 'glass' | 'accent';
+export type FloatingPillVisibility = 'background' | 'always';
+export type FloatingPillContentMode = 'hours' | 'temps' | 'mix';
+export type WarmupTargetTempC = 40 | 50 | 60;
+
 export interface DashboardSettings {
   vehicleName: string;
   themeMode: ThemeMode;
@@ -136,7 +156,18 @@ export interface DashboardSettings {
   contrastMode: ContrastMode;
   showPidCodes: boolean;
   rpmGlow: boolean;
+  floatingPillEnabled: boolean;
+  floatingPillTheme: FloatingPillTheme;
+  floatingPillVisibility: FloatingPillVisibility;
+  floatingPillContentMode: FloatingPillContentMode;
+  floatingPillLongPressCycle: boolean;
+  floatingPillAlertEscalation: boolean;
+  floatingPillAlertSound: boolean;
+  floatingPillFuelAlertSound: boolean;
   coolantWarnC: number;
   atfWarnC: number;
   lowVoltageWarnV: number;
+  warmupNotifyEnabled: boolean;
+  warmupTargetTempC: WarmupTargetTempC;
+  warmupSoundEnabled: boolean;
 }

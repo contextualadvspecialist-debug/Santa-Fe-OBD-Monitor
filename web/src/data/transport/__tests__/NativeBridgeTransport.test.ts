@@ -12,7 +12,7 @@ interface NativeGlobals {
   ) => void;
 }
 
-function createControlledApi() {
+function createControlledApi(withTransact = false) {
   const calls: Array<{ method: string; id: string; args: unknown[] }> = [];
   const api: NativeObdBridgeApi = {
     connect(id, baudRate) {
@@ -27,6 +27,13 @@ function createControlledApi() {
     readUntilPrompt(id, prompt, timeoutMs) {
       calls.push({ method: "readUntilPrompt", id, args: [prompt, timeoutMs] });
     },
+    ...(withTransact
+      ? {
+          transact(id: string, text: string, prompt: string, timeoutMs: number) {
+            calls.push({ method: "transact", id, args: [text, prompt, timeoutMs] });
+          },
+        }
+      : {}),
   };
   const respond = (ok: boolean, payload: string) => {
     const call = calls[calls.length - 1];
@@ -104,5 +111,47 @@ describe("NativeBridgeTransport", () => {
       "Ошибка отключения USB-моста Android",
       expect.any(Error),
     );
+  });
+
+  it("uses atomic bridge transact() when available", async () => {
+    const { api, calls, respond } = createControlledApi(true);
+    const transport = new NativeBridgeTransport(api);
+
+    const connecting = transport.connect(38400);
+    respond(true, "");
+    await connecting;
+
+    const pending = transport.transact("010C", ">", 1200);
+    expect(calls[1]).toMatchObject({
+      method: "transact",
+      args: ["010C\r", ">", 1200],
+    });
+    respond(true, "7E8 04 41 0C 0B B8\r>");
+
+    await expect(pending).resolves.toBe("7E8 04 41 0C 0B B8\r>");
+    expect(calls.length).toBe(2);
+  });
+
+  it("falls back to write + readUntilPrompt when bridge lacks transact()", async () => {
+    const { api, calls, respond } = createControlledApi(false);
+    const transport = new NativeBridgeTransport(api);
+
+    const connecting = transport.connect(38400);
+    respond(true, "");
+    await connecting;
+
+    const pending = transport.transact("010D", ">", 900);
+    expect(calls[1]).toMatchObject({ method: "write", args: ["010D\r"] });
+    respond(true, "");
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls[2]).toMatchObject({
+      method: "readUntilPrompt",
+      args: [">", 900],
+    });
+    respond(true, "7E8 03 41 0D 3C\r>");
+
+    await expect(pending).resolves.toBe("7E8 03 41 0D 3C\r>");
   });
 });

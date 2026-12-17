@@ -1,5 +1,5 @@
 import { memo, type CSSProperties } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Check } from 'lucide-react';
 import type {
   DashboardSettings,
   EcuConnectionStatus,
@@ -19,6 +19,7 @@ interface TopBarProps {
   onToggleEcuMenu: () => void;
   alerts?: SystemAlert[];
   onSelectAlertTab?: (tab: NavTabId) => void;
+  warmupBannerText?: string;
 }
 
 const ECU_STATUS_LABEL: Record<EcuConnectionStatus, string> = {
@@ -36,6 +37,7 @@ export const TopBar = memo(function TopBar({
   onToggleEcuMenu,
   alerts = [],
   onSelectAlertTab,
+  warmupBannerText = '',
 }: TopBarProps) {
   const isConnected = ecuStatus === 'connected';
   const isConnecting = ecuStatus === 'connecting';
@@ -130,6 +132,18 @@ export const TopBar = memo(function TopBar({
               </span>
             )}
           </button>
+        )}
+
+        {warmupBannerText && !primaryAlert && (
+          <div
+            data-testid="topbar-warmup-pill"
+            role="status"
+            aria-live="polite"
+            className="topbar-ready-pill"
+          >
+            <Check className="h-4 w-4 shrink-0" strokeWidth={3} aria-hidden="true" />
+            <span className="font-telemetry tabular-nums">{warmupBannerText}</span>
+          </div>
         )}
 
         <div className="flex items-baseline gap-2.5 sm:gap-3">

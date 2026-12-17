@@ -9,10 +9,16 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { CSSProperties } from 'react';
+import type {
+  CSSProperties,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import { EcuConnectionPopover } from './components/EcuConnectionPopover';
 import { FullscreenDashboardHost } from './components/fullscreen/FullscreenDashboardHost';
+import { ImmersiveHudOverlay } from './components/ImmersiveHudOverlay';
 import { Sidebar } from './components/Sidebar';
+import { StartupSplashOverlay } from './components/StartupSplashOverlay';
 import { TopBar } from './components/TopBar';
 import { EcuLiveDataContext } from './components/ui/ThermalGauge';
 import type {
@@ -37,13 +43,37 @@ import {
 } from './utils/ecuClient';
 import { getNativeBridgeApi } from './data/transport/NativeBridgeTransport';
 import {
+  cssColorToHex,
+  playAlertChime,
+  resolvePillTemps,
+  syncFloatingPill,
+  type FloatingPillResourceStatus,
+} from './utils/floatingPillBridge';
+import { createFuelAlertTracker, type FuelAlertLevel } from './utils/fuelDiagnostics';
+import {
+  createPillAlertSoundController,
+  isValidNavTabId,
+  selectPriorityPillAlert,
+  type PillAlertSelection,
+} from './utils/pillAlertEscalation';
+import { WARMUP_BANNER_DURATION_MS, createWarmupAutomaton } from './utils/warmupAlert';
+import {
+  loadChromeHidden,
   loadCustomFonts,
   loadEngineHours,
   loadSettings,
+  saveChromeHidden,
   saveCustomFonts,
   saveEngineHours,
+  saveEngineHoursBackup,
   saveSettings,
 } from './utils/storage';
+import {
+  classifyScreenGesture,
+  getAdjacentNavTab,
+  isInteractiveTapTarget,
+  isSwipeBlockedTarget,
+} from './utils/screenGestures';
 import {
   EMPTY_ECU_TELEMETRY,
   HEAD_UNIT_HEIGHT,
@@ -51,10 +81,17 @@ import {
   buildTabAlertMap,
   computeHeadUnitScale,
   computeSystemAlerts,
+  isValidFloatingPillContentMode,
   isValidOilLimitHours,
   resolveThemeMode,
 } from './utils/telemetry';
-import type { SystemAlert } from './utils/telemetry';
+import { useTripRecorder } from './hooks/useTripRecorder';
+import {
+  buildAlertsSignature,
+  createLiveTelemetryStore,
+  mergeTelemetryPatch,
+  shouldCommitRootTelemetry,
+} from './utils/liveTelemetryStore';
 import {
   applyEngineHoursTick,
   createDefaultEngineHoursState,
@@ -70,6 +107,8 @@ const loadEngineScreen = () => import('./components/EngineScreen');
 const loadTransmissionScreen = () => import('./components/TransmissionScreen');
 const loadEngineHoursScreen = () => import('./components/EngineHoursScreen');
 const loadBatteryScreen = () => import('./components/BatteryScreen');
+const loadChartsScreen = () => import('./components/ChartsScreen');
+const loadFuelScreen = () => import('./components/FuelScreen');
 const loadSettingsScreen = () => import('./components/SettingsScreen');
 
 const MemoFullscreenDashboardHost = memo(FullscreenDashboardHost);
@@ -88,6 +127,12 @@ const LazyEngineHoursScreen = lazy(() =>
 const LazyBatteryScreen = lazy(() =>
   loadBatteryScreen().then((m) => ({ default: m.BatteryScreen })),
 );
+const LazyChartsScreen = lazy(() =>
+  loadChartsScreen().then((m) => ({ default: m.ChartsScreen })),
+);
+const LazyFuelScreen = lazy(() =>
+  loadFuelScreen().then((m) => ({ default: m.FuelScreen })),
+);
 const LazySettingsScreen = lazy(() =>
   loadSettingsScreen().then((m) => ({ default: m.SettingsScreen })),
 );
@@ -100,6 +145,11 @@ declare global {
     };
     __SANTA_FE_NATIVE_RESUME__?: () => void;
     __SANTA_FE_FLUSH_HOURS__?: () => void;
+    __SANTA_FE_SPLASH_DISMISSED__?: () => void;
+    __SANTA_FE_OPEN_TAB__?: (tabId: string) => void;
+    __SANTA_FE_PENDING_TAB__?: string;
+    __SANTA_FE_PILL_MODE_CHANGED__?: (mode: string) => void;
+    __SANTA_FE_PENDING_PILL_MODE__?: string;
   }
 }
 
@@ -123,6 +173,8 @@ function getSystemPrefersDark(): boolean {
 
 const HOURS_SAVE_THROTTLE_MS = 20_000;
 const HOURS_UI_MIRROR_INTERVAL_MS = 1_000;
+const FUEL_HISTORY_SAMPLE_MS = 1_000;
+const FUEL_HISTORY_MAX_POINTS = 60;
 const TRACKER_STORAGE_KEY = 'santafe_obd_hours_tracker_v1';
 
 function getMonoMs(): number {
@@ -167,11 +219,19 @@ function loadTrackerState(ui: EngineHoursState): TrackerHoursState {
         typeof parsed.committedSeconds === 'number' &&
         typeof parsed.targetHours === 'number'
       ) {
-        return resumeEngineHoursState({
+        const restored = resumeEngineHoursState({
           ...createDefaultEngineHoursState(),
           ...parsed,
           history: Array.isArray(parsed.history) ? parsed.history : [],
         });
+        const trackerSummary = summarizeEngineHours(restored);
+        if (ui.currentHours > trackerSummary.totalHours + 0.0005) {
+          return {
+            ...createTrackerFromUiHours(ui),
+            history: restored.history,
+          };
+        }
+        return restored;
       }
     }
   } catch (error) {
@@ -236,7 +296,26 @@ const readFiniteNumber = (value: unknown): number | null =>
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTabId>('custom');
+  const [chromeHidden, setChromeHidden] = useState<boolean>(loadChromeHidden);
+  const [swipeHudVisible, setSwipeHudVisible] = useState(false);
+  const [appReady, setAppReady] = useState(false);
+  const [ceremonyReady, setCeremonyReady] = useState(false);
   const [ecuMenuOpen, setEcuMenuOpen] = useState(false);
+  const activeTabRef = useRef<NavTabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const ecuMenuOpenRef = useRef<boolean>(ecuMenuOpen);
+  ecuMenuOpenRef.current = ecuMenuOpen;
+  const swipeHudTimerRef = useRef<number | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const pointerGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    maxMovePx: number;
+    startTimeMs: number;
+    startedOnInteractive: boolean;
+    startedOnSwipeBlocker: boolean;
+  } | null>(null);
   const [ecuConnection, setEcuConnection] =
     useState<EcuConnectionState>(INITIAL_ECU_CONNECTION);
 
@@ -257,6 +336,11 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<TelemetryData>(() =>
     createEmptyTelemetry(initialHoursBundle.tracker),
   );
+  const liveTelemetryStoreRef = useRef(createLiveTelemetryStore(telemetry));
+  const committedTelemetryRef = useRef<TelemetryData>(telemetry);
+  const lastRootTelemetryCommitAtRef = useRef<number>(0);
+  const ecuConnectedRef = useRef<boolean>(false);
+  ecuConnectedRef.current = ecuConnection.status === 'connected';
 
   const [engineHours, setEngineHours] = useState<EngineHoursState>(
     initialHoursBundle.ui,
@@ -266,6 +350,8 @@ export default function App() {
   const [settings, setSettings] = useState<DashboardSettings>(() =>
     loadSettings(loadCustomFonts()),
   );
+  const settingsRef = useRef<DashboardSettings>(settings);
+  settingsRef.current = settings;
   const [systemPrefersDark, setSystemPrefersDark] = useState(getSystemPrefersDark);
   const loadedFontFacesRef = useRef<Map<string, FontFace>>(new Map());
   const ecuClientRef = useRef<EcuObdClient | null>(null);
@@ -282,15 +368,48 @@ export default function App() {
   const lastHoursUiMirrorAtRef = useRef<number>(0);
   const lastReportedEngineActiveRef = useRef<boolean | null>(null);
   const visibleSinceRef = useRef<number>(Date.now());
+  const fuelHistoryRef = useRef<{ stft: number[]; ltft: number[] }>({
+    stft: [],
+    ltft: [],
+  });
+  const lastFuelSampleAtRef = useRef<number>(0);
+  const fuelAlertTrackerRef = useRef(createFuelAlertTracker());
+  const fuelAlertLevelRef = useRef<FuelAlertLevel | null>(null);
+  const [fuelAlertLevel, setFuelAlertLevel] = useState<FuelAlertLevel | null>(null);
 
-  telemetryRef.current = telemetry;
+  committedTelemetryRef.current = telemetry;
   engineHoursRef.current = engineHours;
+
+  const commitTelemetryToRoot = useCallback((next: TelemetryData) => {
+    telemetryRef.current = next;
+    committedTelemetryRef.current = next;
+    lastRootTelemetryCommitAtRef.current = getMonoMs();
+    liveTelemetryStoreRef.current.publish(next);
+    setTelemetry(next);
+  }, []);
 
   const [clock, setClock] = useState(formatNow);
 
   const resolvedTheme = resolveThemeMode(settings.themeMode, systemPrefersDark);
+  const pillHours = Math.round(engineHours.currentHours * 10) / 10;
+  const pillLimit = engineHours.limitHours;
+  const isEcuLive = ecuConnection.status === 'connected';
+  const pillTemps = resolvePillTemps(isEcuLive, telemetry.coolantTempC, telemetry.atfTempC);
+  const pillCoolantC = pillTemps.coolantTempC;
+  const pillAtfC = pillTemps.atfTempC;
+  const pillRecording = isEcuLive && telemetry.rpm > 0;
+  const pillResourceStatus: FloatingPillResourceStatus =
+    pillLimit > 0 && pillHours >= pillLimit
+      ? 'crit'
+      : pillLimit > 0 && pillHours / pillLimit >= 0.85
+        ? 'warn'
+        : 'ok';
+  const tripRecorder = useTripRecorder({
+    store: liveTelemetryStoreRef.current,
+    isEcuLive: ecuConnection.status === 'connected',
+  });
 
-  const prevAlertsRef = useRef<{ sig: string; list: SystemAlert[] }>({
+  const prevAlertsRef = useRef<{ sig: string; list: ReturnType<typeof computeSystemAlerts> }>({
     sig: '',
     list: [],
   });
@@ -300,23 +419,214 @@ export default function App() {
       telemetry,
       engineHours,
       settings,
+      fuelAlertLevel,
     });
-    const sig = next
-      .map((a) => `${a.id}:${a.severity}:${a.tab}:${a.shortLabel}`)
-      .join('|');
+    const sig = buildAlertsSignature(next);
     if (sig === prevAlertsRef.current.sig) {
       return prevAlertsRef.current.list;
     }
     prevAlertsRef.current = { sig, list: next };
     return next;
-  }, [ecuConnection.status, telemetry, engineHours, settings]);
+  }, [ecuConnection.status, telemetry, engineHours, settings, fuelAlertLevel]);
 
   const tabAlerts = useMemo(() => buildTabAlertMap(activeAlerts), [activeAlerts]);
+
+  const pillAlert = useMemo(
+    () => selectPriorityPillAlert(activeAlerts, isEcuLive),
+    [activeAlerts, isEcuLive],
+  );
+  const pillAlertRef = useRef<PillAlertSelection | null>(pillAlert);
+  pillAlertRef.current = pillAlert;
+  const pillAlertControllerRef = useRef(createPillAlertSoundController());
+  const appVisibleRef = useRef<boolean>(
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const updateVisibility = () => {
+      appVisibleRef.current = document.visibilityState !== 'hidden';
+    };
+    updateVisibility();
+    document.addEventListener('visibilitychange', updateVisibility);
+    return () => document.removeEventListener('visibilitychange', updateVisibility);
+  }, []);
+
+  const evaluatePillAlertSound = useCallback(() => {
+    const currentSettings = settingsRef.current;
+    const currentAlert = pillAlertRef.current;
+    const soundEnabled =
+      currentSettings.floatingPillAlertSound &&
+      (currentAlert?.id !== 'fuel' || currentSettings.floatingPillFuelAlertSound);
+    const decision = pillAlertControllerRef.current.evaluate({
+      alert: currentAlert,
+      nowMs: getMonoMs(),
+      escalationEnabled: currentSettings.floatingPillAlertEscalation,
+      soundEnabled,
+      appVisible: appVisibleRef.current,
+      activeTab: activeTabRef.current,
+    });
+    if (decision) {
+      playAlertChime(decision);
+    }
+  }, []);
+
+  useEffect(() => {
+    evaluatePillAlertSound();
+  }, [
+    pillAlert,
+    settings.floatingPillAlertEscalation,
+    settings.floatingPillAlertSound,
+    settings.floatingPillFuelAlertSound,
+    activeTab,
+    evaluatePillAlertSound,
+  ]);
+
+  useEffect(() => {
+    const id = window.setInterval(evaluatePillAlertSound, 1000);
+    return () => window.clearInterval(id);
+  }, [evaluatePillAlertSound]);
+
+  const evaluateFuelAlert = useCallback(() => {
+    const currentTelemetry = telemetryRef.current;
+    const availability = currentTelemetry.availableFields;
+    const next = fuelAlertTrackerRef.current.evaluate({
+      nowMs: getMonoMs(),
+      isLive: ecuConnectedRef.current,
+      fuelSystemStatus:
+        availability?.fuelSystemStatus === false
+          ? null
+          : currentTelemetry.fuelSystemStatus,
+      ltftPct:
+        availability?.ltftPct === false ? null : currentTelemetry.ltftPct,
+    });
+    if (fuelAlertLevelRef.current === next) return;
+    fuelAlertLevelRef.current = next;
+    setFuelAlertLevel(next);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(evaluateFuelAlert, 1000);
+    return () => window.clearInterval(id);
+  }, [evaluateFuelAlert]);
+
+  const warmupAutomatonRef = useRef(createWarmupAutomaton());
+  const warmupBannerTimerRef = useRef<number | null>(null);
+  const [warmupBannerText, setWarmupBannerText] = useState('');
+
+  const triggerWarmupBanner = useCallback((tempC: number, forceSound = false) => {
+    const rounded = Math.max(0, Math.round(tempC));
+    if (forceSound || settingsRef.current.warmupSoundEnabled) {
+      playAlertChime('ready');
+    }
+    setWarmupBannerText(`ДВС прогрет · ${rounded} °C`);
+    if (warmupBannerTimerRef.current !== null) {
+      window.clearTimeout(warmupBannerTimerRef.current);
+    }
+    warmupBannerTimerRef.current = window.setTimeout(() => {
+      warmupBannerTimerRef.current = null;
+      setWarmupBannerText('');
+    }, WARMUP_BANNER_DURATION_MS);
+  }, []);
+
+  const evaluateWarmup = useCallback(() => {
+    const currentSettings = settingsRef.current;
+    const currentTelemetry = telemetryRef.current;
+    const outcome = warmupAutomatonRef.current.tick({
+      nowMs: Date.now(),
+      isEcuLive: ecuConnectedRef.current,
+      rpm: currentTelemetry.rpm,
+      coolantTempC: currentTelemetry.coolantTempC,
+      targetTempC: currentSettings.warmupTargetTempC,
+      enabled: currentSettings.warmupNotifyEnabled,
+    });
+    if (outcome.shouldNotify && outcome.tempC !== null) {
+      triggerWarmupBanner(outcome.tempC);
+    }
+  }, [triggerWarmupBanner]);
+
+  const handleTestWarmup = useCallback(() => {
+    triggerWarmupBanner(settingsRef.current.warmupTargetTempC, true);
+  }, [triggerWarmupBanner]);
+
+  useEffect(() => {
+    const id = window.setInterval(evaluateWarmup, 1000);
+    return () => window.clearInterval(id);
+  }, [evaluateWarmup]);
+
+  useEffect(() => {
+    if (settings.warmupNotifyEnabled) return;
+    if (warmupBannerTimerRef.current !== null) {
+      window.clearTimeout(warmupBannerTimerRef.current);
+      warmupBannerTimerRef.current = null;
+    }
+    setWarmupBannerText('');
+  }, [settings.warmupNotifyEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (warmupBannerTimerRef.current !== null) {
+        window.clearTimeout(warmupBannerTimerRef.current);
+        warmupBannerTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const openTab = (rawTabId: string) => {
+      const tabId = typeof rawTabId === 'string' ? rawTabId.trim() : '';
+      if (!isValidNavTabId(tabId)) return;
+      pillAlertControllerRef.current.acknowledge();
+      if (telemetryRef.current !== committedTelemetryRef.current) {
+        commitTelemetryToRoot(telemetryRef.current);
+      }
+      startTransition(() => {
+        setActiveTab(tabId);
+      });
+      setEcuMenuOpen(false);
+    };
+    window.__SANTA_FE_OPEN_TAB__ = openTab;
+    if (typeof window.__SANTA_FE_PENDING_TAB__ === 'string') {
+      const pending = window.__SANTA_FE_PENDING_TAB__;
+      delete window.__SANTA_FE_PENDING_TAB__;
+      openTab(pending);
+    }
+    return () => {
+      if (window.__SANTA_FE_OPEN_TAB__ === openTab) {
+        delete window.__SANTA_FE_OPEN_TAB__;
+      }
+    };
+  }, [commitTelemetryToRoot]);
+
+  // Native long-press on the pill cycles the content mode; keep React settings in sync
+  useEffect(() => {
+    const applyPillMode = (rawMode: string) => {
+      const mode = typeof rawMode === 'string' ? rawMode.trim() : '';
+      if (!isValidFloatingPillContentMode(mode)) return;
+      setSettings((prev) =>
+        prev.floatingPillContentMode === mode
+          ? prev
+          : { ...prev, floatingPillContentMode: mode },
+      );
+    };
+    window.__SANTA_FE_PILL_MODE_CHANGED__ = applyPillMode;
+    if (typeof window.__SANTA_FE_PENDING_PILL_MODE__ === 'string') {
+      const pending = window.__SANTA_FE_PENDING_PILL_MODE__;
+      delete window.__SANTA_FE_PENDING_PILL_MODE__;
+      applyPillMode(pending);
+    }
+    return () => {
+      if (window.__SANTA_FE_PILL_MODE_CHANGED__ === applyPillMode) {
+        delete window.__SANTA_FE_PILL_MODE_CHANGED__;
+      }
+    };
+  }, []);
 
   const flushEngineHoursStorage = useCallback((stateToSave?: EngineHoursState) => {
     const target = stateToSave ?? engineHoursRef.current;
     const result = saveEngineHours(target);
     const trackerOk = saveTrackerState(trackerRef.current);
+    saveEngineHoursBackup(target);
     if (result.ok && trackerOk) {
       dirtyEngineHoursRef.current = false;
       lastEngineHoursSaveAtRef.current = Date.now();
@@ -328,6 +638,14 @@ export default function App() {
     bridgeLiveRef.current.rpm = null;
     bridgeLiveRef.current.speedKmh = null;
     bridgeLiveRef.current.coolantTempC = null;
+  }, []);
+
+  const resetFuelHistory = useCallback(() => {
+    lastFuelSampleAtRef.current = 0;
+    const prev = fuelHistoryRef.current;
+    if (prev.stft.length > 0 || prev.ltft.length > 0) {
+      fuelHistoryRef.current = { stft: [], ltft: [] };
+    }
   }, []);
 
   // Tell the Android service whether the engine runs so it can hold/release its wakelock
@@ -344,87 +662,84 @@ export default function App() {
 
   const handleConnectionChange = useCallback(
     (nextState: EcuConnectionState) => {
+      ecuConnectedRef.current = nextState.status === 'connected';
       setEcuConnection(nextState);
       if (nextState.status === 'disconnected' || nextState.status === 'error') {
         reportEngineActive(false);
         resetBridgeLive();
+        resetFuelHistory();
+        fuelAlertTrackerRef.current.reset();
+        if (fuelAlertLevelRef.current !== null) {
+          fuelAlertLevelRef.current = null;
+          setFuelAlertLevel(null);
+        }
         if (dirtyEngineHoursRef.current) {
           flushEngineHoursStorage();
         }
-        setTelemetry(createEmptyTelemetry(trackerRef.current));
+        commitTelemetryToRoot(createEmptyTelemetry(trackerRef.current));
       }
     },
-    [flushEngineHoursStorage, reportEngineActive, resetBridgeLive],
+    [
+      commitTelemetryToRoot,
+      flushEngineHoursStorage,
+      reportEngineActive,
+      resetBridgeLive,
+      resetFuelHistory,
+    ],
   );
 
   const mergeIncomingTelemetry = useCallback((patch: Partial<TelemetryData>) => {
-    setTelemetry((prev) => {
-      const nextAvailable = {
-        ...(prev.availableFields ?? {}),
-        ...(patch.availableFields ?? {}),
-      };
-      if (typeof patch.rpm === 'number' && Number.isFinite(patch.rpm)) {
-        nextAvailable.rpm = true;
-      }
-      if (
-        typeof patch.coolantTempC === 'number' &&
-        Number.isFinite(patch.coolantTempC)
-      ) {
-        nextAvailable.coolantTempC = true;
-      }
-      if (typeof patch.atfTempC === 'number' && Number.isFinite(patch.atfTempC)) {
-        nextAvailable.atfTempC = true;
-      }
-      if (typeof patch.oilTempC === 'number' && Number.isFinite(patch.oilTempC)) {
-        nextAvailable.oilTempC = true;
-      }
-      if (typeof patch.mapKpa === 'number' && Number.isFinite(patch.mapKpa)) {
-        nextAvailable.mapKpa = true;
-      }
-      if (
-        typeof patch.engineLoadPct === 'number' &&
-        Number.isFinite(patch.engineLoadPct)
-      ) {
-        nextAvailable.engineLoadPct = true;
-      }
-      if (typeof patch.ecoActive === 'boolean') {
-        nextAvailable.ecoActive = true;
-      }
-      if (
-        patch.selector === 'P' ||
-        patch.selector === 'R' ||
-        patch.selector === 'N' ||
-        patch.selector === 'D'
-      ) {
-        nextAvailable.selector = true;
-      }
-      if (
-        (typeof patch.tccSlipRpm === 'number' && Number.isFinite(patch.tccSlipRpm)) ||
-        typeof patch.tccLocked === 'boolean'
-      ) {
-        nextAvailable.tcc = true;
-      }
+    const next = mergeTelemetryPatch(telemetryRef.current, patch);
+    telemetryRef.current = next;
+    liveTelemetryStoreRef.current.publish(next);
+    evaluateWarmup();
 
-      const next: TelemetryData = {
-        ...prev,
-        ...patch,
-        availableFields: nextAvailable,
-      };
-      // Track real minimum crank/trip voltage automatically from live ECU voltage frames
-      if (
-        typeof patch.ecuVoltage === 'number' &&
-        Number.isFinite(patch.ecuVoltage) &&
-        patch.ecuVoltage > 0 &&
-        patch.minCrankVoltage === undefined
-      ) {
-        next.minCrankVoltage =
-          prev.minCrankVoltage > 0
-            ? Math.min(prev.minCrankVoltage, patch.ecuVoltage)
-            : patch.ecuVoltage;
+    const nowMs = getMonoMs();
+    if (
+      lastFuelSampleAtRef.current === 0 ||
+      nowMs - lastFuelSampleAtRef.current >= FUEL_HISTORY_SAMPLE_MS
+    ) {
+      lastFuelSampleAtRef.current = nowMs;
+      const stftSample =
+        typeof next.stftPct === 'number' && Number.isFinite(next.stftPct)
+          ? next.stftPct
+          : null;
+      const ltftSample =
+        typeof next.ltftPct === 'number' && Number.isFinite(next.ltftPct)
+          ? next.ltftPct
+          : null;
+      if (stftSample !== null || ltftSample !== null) {
+        const prevHistory = fuelHistoryRef.current;
+        const nextStft =
+          stftSample !== null
+            ? [...prevHistory.stft, stftSample].slice(-FUEL_HISTORY_MAX_POINTS)
+            : prevHistory.stft;
+        const nextLtft =
+          ltftSample !== null
+            ? [...prevHistory.ltft, ltftSample].slice(-FUEL_HISTORY_MAX_POINTS)
+            : prevHistory.ltft;
+        fuelHistoryRef.current = { stft: nextStft, ltft: nextLtft };
       }
-      return next;
+    }
+    const decision = shouldCommitRootTelemetry({
+      activeTab: activeTabRef.current,
+      prevCommitted: committedTelemetryRef.current,
+      nextTelemetry: next,
+      isConnected: ecuConnectedRef.current,
+      engineHours: engineHoursRef.current,
+      settings: settingsRef.current,
+      fuelAlertLevel: fuelAlertLevelRef.current,
+      prevAlertsSig: prevAlertsRef.current.sig,
+      nowMs,
+      lastRootCommitAtMs: lastRootTelemetryCommitAtRef.current,
     });
-  }, []);
+
+    if (decision.commit) {
+      committedTelemetryRef.current = next;
+      lastRootTelemetryCommitAtRef.current = nowMs;
+      setTelemetry(next);
+    }
+  }, [evaluateWarmup]);
 
   const handleHoursTick = useCallback(
     (tick: EngineHoursTick) => {
@@ -448,10 +763,11 @@ export default function App() {
         const mirrored = mirrorTrackerToUiHours(engineHoursRef.current, next);
         engineHoursRef.current = mirrored;
         setEngineHours(mirrored);
-        setTelemetry((prevTelemetry) => ({
-          ...prevTelemetry,
+        const patchedTelemetry = {
+          ...telemetryRef.current,
           ...buildTripPatchFromTracker(next),
-        }));
+        };
+        commitTelemetryToRoot(patchedTelemetry);
       }
 
       if (now - lastEngineHoursSaveAtRef.current >= HOURS_SAVE_THROTTLE_MS) {
@@ -460,7 +776,7 @@ export default function App() {
         );
       }
     },
-    [flushEngineHoursStorage, reportEngineActive],
+    [commitTelemetryToRoot, flushEngineHoursStorage, reportEngineActive],
   );
 
   // Initialize real ELM327 / OBD-II client and native Android head-unit bridge hook
@@ -508,7 +824,8 @@ export default function App() {
       disconnect: () => {
         void client.disconnect();
         resetBridgeLive();
-        setTelemetry(createEmptyTelemetry(trackerRef.current));
+        resetFuelHistory();
+        commitTelemetryToRoot(createEmptyTelemetry(trackerRef.current));
       },
     };
 
@@ -550,7 +867,14 @@ export default function App() {
       void client.disconnect();
       ecuClientRef.current = null;
     };
-  }, [mergeIncomingTelemetry, handleConnectionChange, handleHoursTick, resetBridgeLive]);
+  }, [
+    commitTelemetryToRoot,
+    mergeIncomingTelemetry,
+    handleConnectionChange,
+    handleHoursTick,
+    resetBridgeLive,
+    resetFuelHistory,
+  ]);
 
   // Watchdog: detect silent telemetry stream stalls (> 5s without frames while visible)
   useEffect(() => {
@@ -583,12 +907,7 @@ export default function App() {
   useEffect(() => {
     const flushOnHide = () => {
       if (!dirtyEngineHoursRef.current) return;
-      const result = saveEngineHours(engineHoursRef.current);
-      const trackerOk = saveTrackerState(trackerRef.current);
-      if (result.ok && trackerOk) {
-        dirtyEngineHoursRef.current = false;
-        lastEngineHoursSaveAtRef.current = Date.now();
-      }
+      flushEngineHoursStorage();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -608,7 +927,7 @@ export default function App() {
       delete window.__SANTA_FE_FLUSH_HOURS__;
       flushOnHide();
     };
-  }, []);
+  }, [flushEngineHoursStorage]);
 
   // Restore any built-in font families that may have been shadowed in document.fonts
   useEffect(() => {
@@ -705,6 +1024,125 @@ export default function App() {
     activeCustomFont,
   ]);
 
+  // Sync selected accent theme to Android native splash preferences
+  useEffect(() => {
+    try {
+      getNativeBridgeApi()?.setAccentTheme?.(settings.accentTheme);
+    } catch (error) {
+      console.warn('Не удалось синхронизировать акцентный цвет с нативным слоем', error);
+    }
+  }, [settings.accentTheme]);
+
+  // Sync floating engine-hours pill state & resolved accent tokens to the Android overlay service
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const styles = window.getComputedStyle(document.documentElement);
+    const fallbackAccent = resolvedTheme === 'light' ? '#0369A1' : '#38BDF8';
+    const fallbackOnSolid = resolvedTheme === 'light' ? '#FFFFFF' : '#071520';
+    const alertActive = settings.floatingPillAlertEscalation && pillAlert !== null;
+    syncFloatingPill({
+      enabled: settings.floatingPillEnabled,
+      visibility: settings.floatingPillVisibility,
+      contentMode: settings.floatingPillContentMode,
+      theme: settings.floatingPillTheme,
+      resolvedAppTheme: resolvedTheme,
+      accentHex: cssColorToHex(styles.getPropertyValue('--accent'), fallbackAccent),
+      accentOnSolidHex: cssColorToHex(
+        styles.getPropertyValue('--accent-on-solid'),
+        fallbackOnSolid,
+      ),
+      hours: pillHours,
+      limit: pillLimit,
+      recording: pillRecording,
+      resourceStatus: pillResourceStatus,
+      coolantTempC: pillCoolantC,
+      atfTempC: pillAtfC,
+      isEcuLive,
+      longPressCycleEnabled: settings.floatingPillLongPressCycle,
+      alertEscalationEnabled: settings.floatingPillAlertEscalation,
+      alertLevel: alertActive && pillAlert ? pillAlert.level : 'none',
+      alertLabel: alertActive && pillAlert ? pillAlert.label : '',
+      alertTargetTab: alertActive && pillAlert ? pillAlert.targetTab : '',
+      alertTabCaption: alertActive && pillAlert ? pillAlert.tabCaption : '',
+      infoBannerText: warmupBannerText,
+    });
+  }, [
+    settings.floatingPillEnabled,
+    settings.floatingPillVisibility,
+    settings.floatingPillContentMode,
+    settings.floatingPillLongPressCycle,
+    settings.floatingPillTheme,
+    settings.floatingPillAlertEscalation,
+    settings.accentTheme,
+    resolvedTheme,
+    pillHours,
+    pillLimit,
+    pillRecording,
+    pillResourceStatus,
+    isEcuLive,
+    pillCoolantC,
+    pillAtfC,
+    pillAlert,
+    warmupBannerText,
+  ]);
+
+  // Signal native Android splash overlay (and browser preview splash) once fonts & first 2 frames paint
+  useEffect(() => {
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    const fontTimeout = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 400);
+    });
+    const fontsReady =
+      typeof document !== 'undefined' && document.fonts?.ready
+        ? document.fonts.ready.then(() => undefined).catch(() => undefined)
+        : Promise.resolve();
+    void Promise.race([fontsReady, fontTimeout]).then(() => {
+      if (cancelled) return;
+      raf1 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          setAppReady(true);
+          try {
+            getNativeBridgeApi()?.notifyAppReady?.();
+          } catch (error) {
+            console.warn('Не удалось уведомить нативный слой о готовности UI', error);
+          }
+        });
+      });
+    });
+    return () => {
+      cancelled = true;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  const handleSplashRevealStart = useCallback(() => {
+    setCeremonyReady(true);
+  }, []);
+
+  // Listen for native Android splash fade-out so the dual-dial sweep launches right on reveal
+  useEffect(() => {
+    window.__SANTA_FE_SPLASH_DISMISSED__ = () => {
+      setCeremonyReady(true);
+    };
+    return () => {
+      delete window.__SANTA_FE_SPLASH_DISMISSED__;
+    };
+  }, []);
+
+  // Failsafe in native WebView mode in case splash was already bypassed on a warm resume
+  useEffect(() => {
+    if (!appReady || ceremonyReady || !getNativeBridgeApi()) return;
+    const id = window.setTimeout(() => {
+      setCeremonyReady(true);
+    }, 1800);
+    return () => window.clearTimeout(id);
+  }, [appReady, ceremonyReady]);
+
   // Persist user preferences & custom fonts (engine hours use throttled + explicit flush)
 
   useEffect(() => {
@@ -714,6 +1152,21 @@ export default function App() {
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    saveChromeHidden(chromeHidden);
+    if (chromeHidden) {
+      setEcuMenuOpen(false);
+    }
+  }, [chromeHidden]);
+
+  useEffect(() => {
+    return () => {
+      if (swipeHudTimerRef.current !== null) {
+        window.clearTimeout(swipeHudTimerRef.current);
+      }
+    };
+  }, []);
 
   // Update clock every 15s
   useEffect(() => {
@@ -729,6 +1182,8 @@ export default function App() {
       void loadTransmissionScreen();
       void loadEngineHoursScreen();
       void loadBatteryScreen();
+      void loadChartsScreen();
+      void loadFuelScreen();
       void loadSettingsScreen();
     }, 1500);
     return () => window.clearTimeout(id);
@@ -748,11 +1203,107 @@ export default function App() {
     await ecuClientRef.current?.connectSerial(baudRate);
   }, []);
 
-  const handleSelectTab = useCallback((tab: NavTabId) => {
-    startTransition(() => {
-      setActiveTab(tab);
-    });
-    setEcuMenuOpen(false);
+  const handleSelectTab = useCallback(
+    (tab: NavTabId) => {
+      if (telemetryRef.current !== committedTelemetryRef.current) {
+        commitTelemetryToRoot(telemetryRef.current);
+      }
+      startTransition(() => {
+        setActiveTab(tab);
+      });
+      setEcuMenuOpen(false);
+    },
+    [commitTelemetryToRoot],
+  );
+
+  const showSwipeHud = useCallback(() => {
+    setSwipeHudVisible(true);
+    if (swipeHudTimerRef.current !== null) {
+      window.clearTimeout(swipeHudTimerRef.current);
+    }
+    swipeHudTimerRef.current = window.setTimeout(() => {
+      setSwipeHudVisible(false);
+      swipeHudTimerRef.current = null;
+    }, 1350);
+  }, []);
+
+  const handleMainPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (pointerGestureRef.current !== null) {
+      // Multi-touch gesture — cancel single-pointer swipe/tap tracking
+      pointerGestureRef.current = null;
+      return;
+    }
+    pointerGestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      maxMovePx: 0,
+      startTimeMs: getMonoMs(),
+      startedOnInteractive: isInteractiveTapTarget(e.target),
+      startedOnSwipeBlocker: isSwipeBlockedTarget(e.target, e.currentTarget),
+    };
+  }, []);
+
+  const handleMainPointerMove = useCallback((e: ReactPointerEvent<HTMLElement>) => {
+    const gesture = pointerGestureRef.current;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
+    const dist = Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY);
+    if (dist > gesture.maxMovePx) {
+      gesture.maxMovePx = dist;
+    }
+  }, []);
+
+  const handleMainPointerUp = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      const gesture = pointerGestureRef.current;
+      if (!gesture || gesture.pointerId !== e.pointerId) return;
+      pointerGestureRef.current = null;
+
+      const dx = e.clientX - gesture.startX;
+      const dy = e.clientY - gesture.startY;
+      const maxMovePx = Math.max(gesture.maxMovePx, Math.hypot(dx, dy));
+      const durationMs = Math.max(0, getMonoMs() - gesture.startTimeMs);
+
+      const outcome = classifyScreenGesture({
+        dx,
+        dy,
+        maxMovePx,
+        durationMs,
+        startedOnInteractive: gesture.startedOnInteractive,
+        startedOnSwipeBlocker: gesture.startedOnSwipeBlocker,
+      });
+
+      if (outcome === 'swipe-next' || outcome === 'swipe-prev') {
+        suppressClickUntilRef.current = getMonoMs() + 140;
+        const nextTab = getAdjacentNavTab(
+          activeTabRef.current,
+          outcome === 'swipe-next' ? 'next' : 'prev',
+        );
+        handleSelectTab(nextTab);
+        showSwipeHud();
+      } else if (outcome === 'toggle-chrome') {
+        if (ecuMenuOpenRef.current) {
+          setEcuMenuOpen(false);
+        } else {
+          setChromeHidden((prev) => !prev);
+        }
+      }
+    },
+    [handleSelectTab, showSwipeHud],
+  );
+
+  const handleMainPointerCancel = useCallback((e: ReactPointerEvent<HTMLElement>) => {
+    if (pointerGestureRef.current?.pointerId === e.pointerId) {
+      pointerGestureRef.current = null;
+    }
+  }, []);
+
+  const handleMainClickCapture = useCallback((e: ReactMouseEvent<HTMLElement>) => {
+    if (getMonoMs() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   }, []);
 
   const handleToggleEcuMenu = useCallback(() => {
@@ -765,9 +1316,10 @@ export default function App() {
 
   const handleDisconnectEcu = useCallback(async () => {
     resetBridgeLive();
+    resetFuelHistory();
     await ecuClientRef.current?.disconnect();
-    setTelemetry(createEmptyTelemetry(trackerRef.current));
-  }, [resetBridgeLive]);
+    commitTelemetryToRoot(createEmptyTelemetry(trackerRef.current));
+  }, [commitTelemetryToRoot, resetBridgeLive, resetFuelHistory]);
 
   const handleUpdateSettings = useCallback((patch: Partial<DashboardSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -860,12 +1412,12 @@ export default function App() {
     const nextUi = mirrorTrackerToUiHours(baseUi, nextTracker);
     engineHoursRef.current = nextUi;
     setEngineHours(nextUi);
-    setTelemetry((prev) => ({
-      ...prev,
+    commitTelemetryToRoot({
+      ...telemetryRef.current,
       ...buildTripPatchFromTracker(nextTracker),
-    }));
+    });
     flushEngineHoursStorage(nextUi);
-  }, [flushEngineHoursStorage]);
+  }, [commitTelemetryToRoot, flushEngineHoursStorage]);
 
   const handleImportEngineHours = useCallback(
     (imported: EngineHoursState) => {
@@ -877,13 +1429,13 @@ export default function App() {
       const nextUi = mirrorTrackerToUiHours(imported, nextTracker);
       engineHoursRef.current = nextUi;
       setEngineHours(nextUi);
-      setTelemetry((prev) => ({
-        ...prev,
+      commitTelemetryToRoot({
+        ...telemetryRef.current,
         ...buildTripPatchFromTracker(nextTracker),
-      }));
+      });
       flushEngineHoursStorage(nextUi);
     },
-    [flushEngineHoursStorage],
+    [commitTelemetryToRoot, flushEngineHoursStorage],
   );
 
   const [viewport, setViewport] = useState(() => ({
@@ -929,6 +1481,7 @@ export default function App() {
       >
         <div
           data-testid="head-unit-screen"
+          data-chrome={chromeHidden ? 'hidden' : 'visible'}
           style={
             isDesktopBezel
               ? {
@@ -947,40 +1500,69 @@ export default function App() {
           }`}
         >
           {/* Left Navigation Sidebar */}
-          <Sidebar
-            activeTab={activeTab}
-            onSelect={handleSelectTab}
-            iconStyle={settings.iconStyle}
-            tabAlerts={tabAlerts}
-          />
+          {!chromeHidden && (
+            <Sidebar
+              activeTab={activeTab}
+              onSelect={handleSelectTab}
+              iconStyle={settings.iconStyle}
+              tabAlerts={tabAlerts}
+            />
+          )}
 
           {/* Right Main Viewport */}
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <TopBar
-              settings={settings}
-              timeLabel={clock.timeLabel}
-              ecuStatus={ecuConnection.status}
-              ecuMenuOpen={ecuMenuOpen}
-              onToggleEcuMenu={handleToggleEcuMenu}
+            {!chromeHidden && (
+              <TopBar
+                settings={settings}
+                timeLabel={clock.timeLabel}
+                ecuStatus={ecuConnection.status}
+                ecuMenuOpen={ecuMenuOpen}
+                onToggleEcuMenu={handleToggleEcuMenu}
+                alerts={activeAlerts}
+                onSelectAlertTab={handleSelectTab}
+                warmupBannerText={warmupBannerText}
+              />
+            )}
+
+            {!chromeHidden && (
+              <EcuConnectionPopover
+                open={ecuMenuOpen}
+                onClose={handleCloseEcuMenu}
+                connection={ecuConnection}
+                onConnectSerial={handleConnectSerial}
+                onDisconnect={handleDisconnectEcu}
+              />
+            )}
+
+            <ImmersiveHudOverlay
+              chromeHidden={chromeHidden}
+              activeTab={activeTab}
+              swipeHudVisible={swipeHudVisible}
               alerts={activeAlerts}
               onSelectAlertTab={handleSelectTab}
-            />
-
-            <EcuConnectionPopover
-              open={ecuMenuOpen}
-              onClose={handleCloseEcuMenu}
-              connection={ecuConnection}
-              onConnectSerial={handleConnectSerial}
-              onDisconnect={handleDisconnectEcu}
             />
 
             <EcuLiveDataContext.Provider value={ecuConnection.status === 'connected'}>
               <main
                 data-screen={activeTab === 'custom' ? 'dashboard' : undefined}
+                onPointerDown={handleMainPointerDown}
+                onPointerMove={handleMainPointerMove}
+                onPointerUp={handleMainPointerUp}
+                onPointerCancel={handleMainPointerCancel}
+                onClickCapture={handleMainClickCapture}
+                style={{ touchAction: 'pan-y' }}
                 className={
                   activeTab === 'custom'
-                    ? 'min-h-0 flex-1 overflow-y-auto pb-16 md:overflow-hidden md:pb-0'
-                    : 'flex-1 overflow-y-auto p-4 pb-20 md:p-4 md:pb-4'
+                    ? chromeHidden
+                      ? 'min-h-0 flex-1 overflow-y-auto select-none md:overflow-hidden'
+                      : 'min-h-0 flex-1 overflow-y-auto pb-16 select-none md:overflow-hidden md:pb-0'
+                    : activeTab === 'charts' || activeTab === 'fuel'
+                      ? chromeHidden
+                        ? 'min-h-0 flex-1 overflow-hidden select-none'
+                        : 'min-h-0 flex-1 overflow-hidden pb-16 select-none md:pb-0'
+                      : chromeHidden
+                        ? 'flex-1 overflow-y-auto p-4 select-none'
+                        : 'flex-1 overflow-y-auto p-4 pb-20 select-none md:p-4 md:pb-4'
                 }
               >
                 <Suspense fallback={null}>
@@ -991,9 +1573,11 @@ export default function App() {
                   {activeTab === 'custom' && (
                     <MemoFullscreenDashboardHost
                       telemetry={telemetry}
+                      liveTelemetryStore={liveTelemetryStoreRef.current}
                       engineHours={engineHours}
                       settings={settings}
                       resolvedTheme={resolvedTheme}
+                      ceremonyReady={ceremonyReady}
                     />
                   )}
 
@@ -1024,6 +1608,24 @@ export default function App() {
                     />
                   )}
 
+                  {activeTab === 'charts' && (
+                    <LazyChartsScreen
+                      controller={tripRecorder}
+                      settings={settings}
+                      resolvedTheme={resolvedTheme}
+                    />
+                  )}
+
+                  {activeTab === 'fuel' && (
+                    <LazyFuelScreen
+                      telemetry={telemetry}
+                      settings={settings}
+                      resolvedTheme={resolvedTheme}
+                      stftHistory={fuelHistoryRef.current.stft}
+                      ltftHistory={fuelHistoryRef.current.ltft}
+                    />
+                  )}
+
                   {activeTab === 'settings' && (
                     <LazySettingsScreen
                       settings={settings}
@@ -1033,7 +1635,12 @@ export default function App() {
                       onAddCustomFont={handleAddCustomFont}
                       onRemoveCustomFont={handleRemoveCustomFont}
                       oilLimitHours={engineHours.limitHours}
+                      currentHours={engineHours.currentHours}
+                      isEcuLive={isEcuLive}
+                      coolantTempC={pillCoolantC}
+                      atfTempC={pillAtfC}
                       onSaveOilLimit={handleChangeLimit}
+                      onTestWarmup={handleTestWarmup}
                     />
                   )}
                 </Suspense>
@@ -1042,6 +1649,11 @@ export default function App() {
           </div>
         </div>
       </div>
+      <StartupSplashOverlay
+        accentTheme={settings.accentTheme}
+        appReady={appReady}
+        onRevealStart={handleSplashRevealStart}
+      />
     </div>
   );
 }

@@ -26,6 +26,25 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var container: FrameLayout
     private var attachedWebView: WebView? = null
+    private var splashOverlay: SplashOverlayView? = null
+
+    private val startupListener = object : ObdSession.StartupListener {
+        override fun onWebViewProgress(percent: Int) {
+            splashOverlay?.onWebViewProgress(percent)
+        }
+
+        override fun onPageFinished() {
+            splashOverlay?.onPageFinished()
+        }
+
+        override fun onAppReady() {
+            splashOverlay?.onAppReady()
+        }
+
+        override fun onAccentThemeChanged(themeId: String) {
+            splashOverlay?.setAccentTheme(themeId)
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -63,25 +82,44 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        // Mark UI visible before starting EngineHoursService or attaching WebView
+        // so cold-start USB connects can show the Android permission prompt immediately.
+        ObdSession.setUiVisible(true)
+
         ContextCompat.startForegroundService(
             this,
             Intent(this, EngineHoursService::class.java),
         )
 
         container = FrameLayout(this).apply {
-            setBackgroundColor(0xFF000000.toInt())
+            setBackgroundColor(SplashAccentPalette.SPLASH_BACKGROUND_ARGB)
         }
         setContentView(container)
         attachSessionWebView()
+        handleOpenTabIntent(intent)
         requestNotificationPermissionOnce()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ObdSession.setUiVisible(true)
+        FloatingPillState.setAppInForeground(true)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            ObdSession.resumeBridge()
+            ObdSession.setUiVisible(true)
         }
+        handleOpenTabIntent(intent)
+    }
+
+    private fun handleOpenTabIntent(intent: Intent?) {
+        val tab = intent?.getStringExtra(EXTRA_OPEN_TAB)?.trim().orEmpty()
+        if (tab.isEmpty()) return
+        intent?.removeExtra(EXTRA_OPEN_TAB)
+        ObdSession.requestOpenTab(tab)
     }
 
     override fun onResume() {
@@ -92,17 +130,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         ObdSession.flushHours()
-        ObdSession.setUiVisible(false)
+        if (isFinishing) {
+            ObdSession.setUiVisible(false)
+        }
         super.onPause()
     }
 
     override fun onStop() {
+        FloatingPillState.setAppInForeground(false)
         ObdSession.flushHours()
+        ObdSession.setUiVisible(false)
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            ObdSession.setUiVisible(false)
+        }
         runCatching { unregisterReceiver(screenOnReceiver) }
+        if (ObdSession.startupListener === startupListener) {
+            ObdSession.startupListener = null
+        }
+        splashOverlay = null
         val view = attachedWebView
         attachedWebView = null
         (view?.parent as? ViewGroup)?.removeView(view)
@@ -121,6 +170,36 @@ class MainActivity : ComponentActivity() {
             ),
         )
         attachedWebView = view
+
+        if (!ObdSession.isAppReady) {
+            val savedAccent = ObdSession.loadSavedAccentTheme(this)
+            val overlay = SplashOverlayView(
+                context = this,
+                initialAccentTheme = savedAccent,
+                onFadeOutStart = { ObdSession.notifySplashDismissed() },
+                onDismissed = {
+                    if (ObdSession.startupListener === startupListener) {
+                        ObdSession.startupListener = null
+                    }
+                    splashOverlay = null
+                },
+            )
+            if (ObdSession.loadProgress > 0) {
+                overlay.onWebViewProgress(ObdSession.loadProgress)
+            }
+            if (ObdSession.isPageFinished) {
+                overlay.onPageFinished()
+            }
+            container.addView(
+                overlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            splashOverlay = overlay
+            ObdSession.startupListener = startupListener
+        }
     }
 
     private fun requestNotificationPermissionOnce() {
@@ -146,6 +225,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_TAB = "com.northdevstudio.santafeobd.EXTRA_OPEN_TAB"
         private const val PREFS_NAME = "santafe_obd_prefs"
         private const val KEY_NOTIFICATION_REQUESTED = "notification_permission_requested"
     }

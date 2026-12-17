@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { StandardPidParser } from "../StandardPidParser";
+import {
+  StandardPidParser,
+  parseFuelSystemStatus,
+  parseFuelTrimPct,
+  parseIntakeAirTempC,
+} from "../StandardPidParser";
 
 describe("StandardPidParser", () => {
   it("decodes RPM from 010C single-frame 7E8", () => {
@@ -54,5 +59,39 @@ describe("StandardPidParser", () => {
     expect(StandardPidParser.parseAtrvVoltage("CAN ERROR 12")).toBeNull();
     expect(StandardPidParser.parseAtrvVoltage("13.7V EXTRA")).toBeNull();
     expect(StandardPidParser.parseAtrvVoltage("12.4 V")).toBe(12.4);
+  });
+
+  it("decodes fuel trims: (A - 128) * 100 / 128", () => {
+    expect(parseFuelTrimPct(0x80)).toBe(0);
+    expect(parseFuelTrimPct(0x90)).toBe(12.5);
+    expect(parseFuelTrimPct(0x70)).toBe(-12.5);
+    // Spaced and glued ATS0 frames for STFT (0106) / LTFT (0107)
+    expect(StandardPidParser.parseStftPct("7E8 03 41 06 82 00 00 00 00")).toBe(1.6);
+    expect(StandardPidParser.parseLtftPct("7E803410790" + "00000000")).toBe(12.5);
+    expect(StandardPidParser.parseStftPct("7E803410670" + "00000000")).toBe(-12.5);
+    expect(StandardPidParser.parseLtftPct("7E8 03 41 06 82 00 00 00 00")).toBeNull();
+    expect(StandardPidParser.parseStftPct("7E9 03 41 06 82 00 00 00 00")).toBeNull();
+    expect(StandardPidParser.parseStftPct("NO DATA")).toBeNull();
+  });
+
+  it("decodes fuel system status (0103) from byte A bitmask", () => {
+    expect(parseFuelSystemStatus(0x01)).toBe("open_cold");
+    expect(parseFuelSystemStatus(0x02)).toBe("closed");
+    expect(parseFuelSystemStatus(0x04)).toBe("open_load");
+    expect(parseFuelSystemStatus(0x08)).toBe("open_fault");
+    expect(parseFuelSystemStatus(0x10)).toBe("closed_fault");
+    expect(parseFuelSystemStatus(0x00)).toBeNull();
+    expect(StandardPidParser.parseFuelSystemStatus("7E8 03 41 03 02 00 00 00 00")).toBe("closed");
+    expect(StandardPidParser.parseFuelSystemStatus("7E803410301" + "00000000")).toBe("open_cold");
+    expect(StandardPidParser.parseFuelSystemStatus("7E8 03 41 06 02 00 00 00 00")).toBeNull();
+  });
+
+  it("decodes intake air temperature (010F) = A - 40", () => {
+    expect(parseIntakeAirTempC(0x44)).toBe(28);
+    expect(parseIntakeAirTempC(0x1c)).toBe(-12);
+    expect(StandardPidParser.parseIntakeAirTempC("7E8 03 41 0F 44 00 00 00 00")).toBe(28);
+    expect(StandardPidParser.parseIntakeAirTempC("7E803410F1C" + "00000000")).toBe(-12);
+    expect(StandardPidParser.parseIntakeAirTempC("NO DATA")).toBeNull();
+    expect(StandardPidParser.parseIntakeAirTempC("7E8 03 41 06 44 00 00 00 00")).toBeNull();
   });
 });

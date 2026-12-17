@@ -1,3 +1,4 @@
+import type { FuelSystemStatus } from "../model/types";
 import { IsoTpAssembler } from "./IsoTpAssembler";
 
 const MODE_01_RESPONSE = 0x41;
@@ -10,12 +11,42 @@ const PID_RPM = 0x0c;
 const PID_SPEED = 0x0d;
 const PID_RUN_TIME = 0x1f;
 const PID_MODULE_VOLTAGE = 0x42;
+const PID_FUEL_SYSTEM_STATUS = 0x03;
+const PID_SHORT_TERM_FUEL_TRIM = 0x06;
+const PID_LONG_TERM_FUEL_TRIM = 0x07;
+const PID_INTAKE_AIR_TEMP = 0x0f;
 
 const PID_EXT_CVVT_OIL = 0x01;
 const CVVT_OIL_BYTE_INDEX = 36;
 
 function assembleEcm(rawResponse: string): Uint8Array | null {
   return IsoTpAssembler.assemble(rawResponse, "7E8");
+}
+
+/**
+ * Fuel trim (%): (A - 128) * 100 / 128, rounded to 0.1 %.
+ */
+export function parseFuelTrimPct(byteA: number): number {
+  return Number((((byteA - 128) * 100) / 128).toFixed(1));
+}
+
+/**
+ * PID 0103 fuel system loop status from byte A (bitmask, first supported bit wins).
+ */
+export function parseFuelSystemStatus(byteA: number): FuelSystemStatus | null {
+  if ((byteA & 0x01) !== 0) return "open_cold";
+  if ((byteA & 0x02) !== 0) return "closed";
+  if ((byteA & 0x04) !== 0) return "open_load";
+  if ((byteA & 0x08) !== 0) return "open_fault";
+  if ((byteA & 0x10) !== 0) return "closed_fault";
+  return null;
+}
+
+/**
+ * PID 010F intake air temperature (°C) = A - 40.
+ */
+export function parseIntakeAirTempC(byteA: number): number {
+  return byteA - 40;
 }
 
 export const StandardPidParser = {
@@ -168,6 +199,75 @@ export const StandardPidParser = {
       return null;
     }
     return Math.round((a * 1000) / 255) / 10;
+  },
+
+  /**
+   * PID 0103: Fuel system loop status (byte A bitmask)
+   */
+  parseFuelSystemStatus(rawResponse: string): FuelSystemStatus | null {
+    const payload = assembleEcm(rawResponse);
+    if (!payload || payload.length < 3) {
+      return null;
+    }
+    const service = payload[0];
+    const pid = payload[1];
+    const a = payload[2];
+    if (service !== MODE_01_RESPONSE || pid !== PID_FUEL_SYSTEM_STATUS || a === undefined) {
+      return null;
+    }
+    return parseFuelSystemStatus(a);
+  },
+
+  /**
+   * PID 0106: Short Term Fuel Trim (Bank 1, %) = (A - 128) * 100 / 128
+   */
+  parseStftPct(rawResponse: string): number | null {
+    const payload = assembleEcm(rawResponse);
+    if (!payload || payload.length < 3) {
+      return null;
+    }
+    const service = payload[0];
+    const pid = payload[1];
+    const a = payload[2];
+    if (service !== MODE_01_RESPONSE || pid !== PID_SHORT_TERM_FUEL_TRIM || a === undefined) {
+      return null;
+    }
+    return parseFuelTrimPct(a);
+  },
+
+  /**
+   * PID 0107: Long Term Fuel Trim (Bank 1, %) = (A - 128) * 100 / 128
+   */
+  parseLtftPct(rawResponse: string): number | null {
+    const payload = assembleEcm(rawResponse);
+    if (!payload || payload.length < 3) {
+      return null;
+    }
+    const service = payload[0];
+    const pid = payload[1];
+    const a = payload[2];
+    if (service !== MODE_01_RESPONSE || pid !== PID_LONG_TERM_FUEL_TRIM || a === undefined) {
+      return null;
+    }
+    return parseFuelTrimPct(a);
+  },
+
+  /**
+   * PID 010F: Intake Air Temperature (°C) = A - 40
+   */
+  parseIntakeAirTempC(rawResponse: string): number | null {
+    const payload = assembleEcm(rawResponse);
+    if (!payload || payload.length < 3) {
+      return null;
+    }
+    const service = payload[0];
+    const pid = payload[1];
+    const a = payload[2];
+    if (service !== MODE_01_RESPONSE || pid !== PID_INTAKE_AIR_TEMP || a === undefined) {
+      return null;
+    }
+    const temp = parseIntakeAirTempC(a);
+    return temp >= -40 && temp <= 215 ? temp : null;
   },
 
   /**

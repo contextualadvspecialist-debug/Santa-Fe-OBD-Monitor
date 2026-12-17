@@ -3,6 +3,9 @@ import type {
   CardAlertLevel,
   DashboardSettings,
   EngineHoursState,
+  FloatingPillContentMode,
+  FloatingPillTheme,
+  FloatingPillVisibility,
   GearSelector,
   IconStyleId,
   NavTabId,
@@ -11,7 +14,9 @@ import type {
   TelemetryFontId,
   TempStyleId,
   ThemeMode,
+  WarmupTargetTempC,
 } from '../types/dashboard';
+import type { FuelAlertLevel } from './fuelDiagnostics';
 
 export interface StatusInfo {
   level: StatusLevel;
@@ -344,6 +349,34 @@ export function isValidAccentTheme(value: unknown): value is AccentTheme {
   );
 }
 
+export function isValidFloatingPillTheme(value: unknown): value is FloatingPillTheme {
+  return (
+    value === 'auto' ||
+    value === 'dark' ||
+    value === 'light' ||
+    value === 'glass' ||
+    value === 'accent'
+  );
+}
+
+export function isValidFloatingPillVisibility(
+  value: unknown,
+): value is FloatingPillVisibility {
+  return value === 'background' || value === 'always';
+}
+
+export function isValidFloatingPillContentMode(
+  value: unknown,
+): value is FloatingPillContentMode {
+  return value === 'hours' || value === 'temps' || value === 'mix';
+}
+
+export function isValidWarmupTargetTempC(
+  value: unknown,
+): value is WarmupTargetTempC {
+  return value === 40 || value === 50 || value === 60;
+}
+
 export const DEFAULT_SETTINGS: DashboardSettings = {
   vehicleName: 'SANTA FE OBD MONITOR',
   themeMode: 'dark',
@@ -357,9 +390,20 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   contrastMode: 'standard',
   showPidCodes: true,
   rpmGlow: true,
+  floatingPillEnabled: false,
+  floatingPillTheme: 'auto',
+  floatingPillVisibility: 'background',
+  floatingPillContentMode: 'hours',
+  floatingPillLongPressCycle: true,
+  floatingPillAlertEscalation: true,
+  floatingPillAlertSound: true,
+  floatingPillFuelAlertSound: true,
   coolantWarnC: 103,
   atfWarnC: 96,
   lowVoltageWarnV: 12.2,
+  warmupNotifyEnabled: true,
+  warmupTargetTempC: 50,
+  warmupSoundEnabled: true,
 };
 
 export function resolveThemeMode(
@@ -425,6 +469,10 @@ export const EMPTY_ECU_TELEMETRY: TelemetryData = {
   oilTempC: 0,
   mapKpa: 0,
   engineLoadPct: 0,
+  stftPct: null,
+  ltftPct: null,
+  fuelSystemStatus: null,
+  intakeAirTempC: null,
   ecoActive: false,
   tccSlipRpm: 0,
   tccLocked: false,
@@ -595,7 +643,7 @@ export function formatTripDuration(totalMinutes: number): string {
 }
 
 export interface SystemAlert {
-  id: 'coolant' | 'atf' | 'oil' | 'battery' | 'hours';
+  id: 'coolant' | 'atf' | 'oil' | 'battery' | 'fuel' | 'hours';
   severity: CardAlertLevel;
   tab: NavTabId;
   shortLabel: string;
@@ -608,6 +656,7 @@ export interface ComputeSystemAlertsInput {
   telemetry: TelemetryData;
   engineHours: EngineHoursState;
   settings: DashboardSettings;
+  fuelAlertLevel?: FuelAlertLevel | null;
 }
 
 /**
@@ -620,6 +669,7 @@ export function computeSystemAlerts({
   telemetry,
   engineHours,
   settings,
+  fuelAlertLevel = null,
 }: ComputeSystemAlertsInput): SystemAlert[] {
   const alerts: SystemAlert[] = [];
 
@@ -686,6 +736,24 @@ export function computeSystemAlerts({
           priority: voltage.level === 'critical' ? 90 : 42,
         });
       }
+    }
+
+    if (
+      fuelAlertLevel &&
+      telemetry.ltftPct !== null &&
+      Number.isFinite(telemetry.ltftPct)
+    ) {
+      const val = telemetry.ltftPct;
+      const sign = val > 0.05 ? '+' : val < -0.05 ? '−' : '';
+      const abs = Math.abs(val);
+      alerts.push({
+        id: 'fuel',
+        severity: fuelAlertLevel === 'crit' ? 'critical' : 'warning',
+        tab: 'fuel',
+        shortLabel: `Топливо ${sign}${abs.toFixed(1)} %`,
+        detail: `Долговременная коррекция LTFT ${sign}${abs.toFixed(1)} % — устойчивое отклонение смеси`,
+        priority: fuelAlertLevel === 'crit' ? 88 : 40,
+      });
     }
   }
 

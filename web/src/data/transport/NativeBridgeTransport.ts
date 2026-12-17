@@ -5,8 +5,18 @@ export interface NativeObdBridgeApi {
   disconnect(requestId: string): void;
   write(requestId: string, text: string): void;
   readUntilPrompt(requestId: string, prompt: string, timeoutMs: number): void;
+  transact?: (requestId: string, text: string, prompt: string, timeoutMs: number) => void;
   hasAdapter?: () => boolean;
   setEngineActive?: (active: boolean) => void;
+  notifyAppReady?: () => void;
+  setAccentTheme?: (themeId: string) => void;
+  saveHoursBackup?: (json: string) => boolean;
+  loadHoursBackup?: () => string;
+  hasOverlayPermission?: () => boolean;
+  requestOverlayPermission?: () => void;
+  updateFloatingPill?: (payloadJson: string) => void;
+  playAlertChime?: (severity: string) => void;
+  shareTripFile?: (fileName: string, mimeType: string, base64: string) => boolean;
 }
 
 type NativeCallback = (id: string, ok: boolean, payload: string) => void;
@@ -141,6 +151,23 @@ export class NativeBridgeTransport implements ObdTransport {
     );
   }
 
+  async transact(command: string, prompt = ">", timeoutMs = 1000): Promise<string> {
+    if (!this.connected) {
+      throw new Error("USB CH340 порт не подключён");
+    }
+    const payload = command.endsWith("\r") ? command : `${command}\r`;
+    const api = this.resolveApi();
+    if (api && typeof api.transact === "function") {
+      return this.invoke(
+        "transact",
+        [payload, prompt, timeoutMs],
+        Math.max(timeoutMs + 5_000, 8_000),
+      );
+    }
+    await this.write(payload);
+    return this.readUntilPrompt(prompt, timeoutMs);
+  }
+
   private invoke(method: keyof NativeObdBridgeApi, args: unknown[], timeoutMs: number): Promise<string> {
     const api = this.resolveApi();
     if (api === null) {
@@ -170,6 +197,9 @@ export class NativeBridgeTransport implements ObdTransport {
             break;
           case "readUntilPrompt":
             api.readUntilPrompt(id, String(args[0] ?? ">"), Number(args[1]));
+            break;
+          case "transact":
+            api.transact?.(id, String(args[0] ?? ""), String(args[1] ?? ">"), Number(args[2]));
             break;
         }
       } catch (err) {

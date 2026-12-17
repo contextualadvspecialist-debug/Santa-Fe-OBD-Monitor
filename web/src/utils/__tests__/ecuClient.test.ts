@@ -75,6 +75,45 @@ describe("mapSnapshotToPatch", () => {
     expect(patch?.speedKmh).toBe(0);
     expect(patch?.obdVoltage).toBe(12.5);
   });
+
+  it("emits explicit null for fuel PIDs when ECU stops reporting them (ACC standby / NO DATA)", () => {
+    const patch = mapSnapshotToPatch(
+      connectedSnapshot({
+        isAccStandby: true,
+        rpm: null,
+        speedKmh: null,
+        stftPct: null,
+        ltftPct: null,
+        fuelSystemStatus: null,
+        intakeAirTempC: null,
+        obdVoltageV: 12.4,
+      }),
+    );
+    expect(patch).not.toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(patch, "stftPct")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(patch, "ltftPct")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(patch, "fuelSystemStatus")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(patch, "intakeAirTempC")).toBe(true);
+    expect(patch?.stftPct).toBeNull();
+    expect(patch?.ltftPct).toBeNull();
+    expect(patch?.fuelSystemStatus).toBeNull();
+    expect(patch?.intakeAirTempC).toBeNull();
+
+    const live = mapSnapshotToPatch(
+      connectedSnapshot({
+        stftPct: -1.2,
+        ltftPct: 7.5,
+        fuelSystemStatus: "closed",
+        intakeAirTempC: 24,
+      }),
+    );
+    expect(live).toMatchObject({
+      stftPct: -1.2,
+      ltftPct: 7.5,
+      fuelSystemStatus: "closed",
+      intakeAirTempC: 24,
+    });
+  });
 });
 
 describe("EcuObdClient ACC standby and watchdog state", () => {

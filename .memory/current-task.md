@@ -1,15 +1,5 @@
-# Autopilot Session Checkpoint
-- **Timestamp**: 2026-12-16T09:40:00+03:00
-- **Status**: completed
-- **Current Phase**: ready for physical Teyes CC3 + CH340 USB hardware verification
-- **Active Handoff**: `C:\Users\<user>\.gemini\handoffs\2026-12-16_09-18_santa-fe-obd-audit-and-commit.md`
-- **Build Artifact**: `app/build/outputs/apk/debug/app-debug.apk` (`assembleDebug --offline` exit 0, synced with latest `web/dist`)
-- **Verified**:
-  - `npx tsc --noEmit` -> exit 0
-  - `npx vitest run` -> exit 0 (19 files, 116 tests passed)
-  - `npm run build` -> exit 0
-  - `./gradlew :app:assembleDebug --offline` -> BUILD SUCCESSFUL
-  - Fixed drive gear reset in UI (`ecuClient.ts` `mapSnapshotToPatch` emits `patch.gear = 0`, `GearWellCard.tsx` and `fullscreenDash.ts` render `'D'` with idle segments instead of stale/fake gear)
-  - Guarded background `PollingController` from 5s stale watchdog while `document.visibilityState === 'hidden'` + 5s post-wake grace window (`ecuClient.ts` `shouldTriggerStreamStaleWatchdog`, `App.tsx`)
-  - Added `.impeccable/` to `.gitignore` and committed `PRODUCT.md`
-- **Next Recommended Action**: Install `app/build/outputs/apk/debug/app-debug.apk` on physical Teyes CC3 with CH340 USB adapter and verify 10-min screen-off `PARTIAL_WAKE_LOCK` + ACC standby behavior.
+# Current Task Checkpoint
+
+- **Handoff:** `C:\Users\<user>\.gemini\handoffs\2026-12-17_21-45_santa-fe-obd-pill-charts-csv-audit-approved.md`
+- **Status:** Audit **APPROVED** (0 BLOCKER, 0 P1, 0 P2). Web (`30/30` files, `219/219` tests) and Android (`9` classes / `39` tests) pass; `app/build/outputs/apk/debug/app-debug.apk` (`13,367,954` B, SHA-256 `8525f95bdba7573060e94d3536455e7d97ea2a525ba55fa9225ca04ce8317921`) is synced (`51/51` files).
+- **Next Step:** Install APK on Teyes CC3 for hardware acceptance (CH340 + G4KE ECU, pinch-to-resize, Android Share Sheet, OEM chime, background engine hours), then commit changes on `main`.

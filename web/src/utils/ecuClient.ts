@@ -133,6 +133,22 @@ export function mapSnapshotToPatch(  snapshot: TelemetryState,
   if (snapshot.crankMinVoltageV !== null && snapshot.crankMinVoltageV > 0) {
     patch.minCrankVoltage = snapshot.crankMinVoltageV;
   }
+  // Fuel PIDs always travel explicitly: null means "ЭБУ больше не отдаёт значение"
+  // (ACC standby / NO DATA) and must clear stale trim/status in the store.
+  patch.stftPct =
+    snapshot.stftPct !== null && Number.isFinite(snapshot.stftPct)
+      ? snapshot.stftPct
+      : null;
+  patch.ltftPct =
+    snapshot.ltftPct !== null && Number.isFinite(snapshot.ltftPct)
+      ? snapshot.ltftPct
+      : null;
+  patch.fuelSystemStatus =
+    snapshot.fuelSystemStatus !== null ? snapshot.fuelSystemStatus : null;
+  patch.intakeAirTempC =
+    snapshot.intakeAirTempC !== null && Number.isFinite(snapshot.intakeAirTempC)
+      ? snapshot.intakeAirTempC
+      : null;
   return patch;
 }
 
