@@ -8,7 +8,7 @@
 
 ## Скачать
 
-Готовый подписанный APK `SantaFe-OBD-1.0.1.apk` — на странице [Releases](https://github.com/contextualadvspecialist-debug/Santa-Fe-OBD-Monitor/releases/latest).
+Готовый подписанный APK `SantaFe-OBD-1.0.1.apk` — на странице [Releases](https://github.com/dmt-north-dev/Santa-Fe-OBD-Monitor/releases/latest).
 
 ---
 
@@ -215,7 +215,7 @@
 
 - **ГУ Teyes CC3** (Android 10, экран 1280×720, альбомная ориентация).
 - **USB-адаптер ELM327 v1.5** с мостом **CH340** (проверенный экземпляр: PIC18F25K80 + CH340T, VID `1A86`, PID `7523`). Адаптер подключается в USB-порт ГУ; в целевой связке он питается от USB магнитолы и гаснет вместе с ней при ACC off.
-- **APK** `SantaFe OBD` (`com.northdevstudio.santafeobd`) из [Releases](https://github.com/contextualadvspecialist-debug/Santa-Fe-OBD-Monitor/releases/latest) или собранный из `app/`.
+- **APK** `SantaFe OBD` (`com.northdevstudio.santafeobd`) из [Releases](https://github.com/dmt-north-dev/Santa-Fe-OBD-Monitor/releases/latest) или собранный из `app/`.
 
 ### Установка и первый запуск
 

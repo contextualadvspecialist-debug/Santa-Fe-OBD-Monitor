@@ -1,6 +1,6 @@
 # Santa Fe OBD Monitor — Project Memory (Hot Index)
 
-> Публичный репозиторий: `https://github.com/contextualadvspecialist-debug/Santa-Fe-OBD-Monitor` (ветка `main`). Публичное описание, скриншоты и инструкция по установке — в [README.md](README.md).
+> Публичный репозиторий: `https://github.com/dmt-north-dev/Santa-Fe-OBD-Monitor` (ветка `main`). Публичное описание, скриншоты и инструкция по установке — в [README.md](README.md).
 
 ## Автомобиль и целевая платформа
 - **Авто:** Hyundai Santa Fe III (DM), 2012, 2.4 4WD (G4KE MPI, 6AT A6MF1/A6MF2). VIN скрыт перед публикацией; CalID `ADM4CT0A`, CVN `1FD9B90C`.
