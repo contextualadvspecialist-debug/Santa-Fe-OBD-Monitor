@@ -4,6 +4,7 @@ import {
   buildTripCsv,
   buildTripCsvFileName,
   buildTripFileStamp,
+  saveTripCsv,
   shareTripCsv,
 } from './tripExport';
 
@@ -83,6 +84,97 @@ describe('trip export file names', () => {
     const date = new Date(2026, 0, 5, 7, 9, 30);
     expect(buildTripFileStamp(date)).toBe('2026-01-05-07-09');
     expect(buildTripCsvFileName(date)).toBe('santafe-log-2026-01-05-07-09.csv');
+  });
+});
+
+describe('saveTripCsv', () => {
+  afterEach(() => {
+    delete (globalThis as { __SANTA_FE_NATIVE__?: unknown }).__SANTA_FE_NATIVE__;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('returns empty without opening the picker for no points', async () => {
+    const saveTripFile = vi.fn(() => true);
+    vi.stubGlobal('__SANTA_FE_NATIVE__', {
+      connect: () => undefined,
+      disconnect: () => undefined,
+      write: () => undefined,
+      readUntilPrompt: () => undefined,
+      saveTripFile,
+    });
+    expect(await saveTripCsv([])).toBe('empty');
+    expect(saveTripFile).not.toHaveBeenCalled();
+  });
+
+  it('passes the UTF-8 CSV as base64 to the Android save bridge', async () => {
+    const saveTripFile = vi.fn(() => true);
+    vi.stubGlobal('__SANTA_FE_NATIVE__', {
+      connect: () => undefined,
+      disconnect: () => undefined,
+      write: () => undefined,
+      readUntilPrompt: () => undefined,
+      saveTripFile,
+    });
+    const points = [point(new Date(2026, 5, 10, 9, 5, 7).getTime())];
+
+    expect(await saveTripCsv(points)).toBe('picker');
+    expect(saveTripFile).toHaveBeenCalledTimes(1);
+    const [fileName, mimeType, base64] = saveTripFile.mock.calls[0] as unknown as [
+      string,
+      string,
+      string,
+    ];
+    expect(fileName).toMatch(/^santafe-log-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}\.csv$/);
+    expect(mimeType).toBe('text/csv');
+    expect(Buffer.from(base64, 'base64').toString('utf8')).toBe(
+      buildTripCsv(points),
+    );
+  });
+
+  it('reports an error when the native save bridge declines or throws', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('__SANTA_FE_NATIVE__', {
+      connect: () => undefined,
+      disconnect: () => undefined,
+      write: () => undefined,
+      readUntilPrompt: () => undefined,
+      saveTripFile: () => false,
+    });
+    expect(await saveTripCsv([point(1000)])).toBe('error');
+
+    vi.stubGlobal('__SANTA_FE_NATIVE__', {
+      connect: () => undefined,
+      disconnect: () => undefined,
+      write: () => undefined,
+      readUntilPrompt: () => undefined,
+      saveTripFile: () => {
+        throw new Error('bridge failure');
+      },
+    });
+    expect(await saveTripCsv([point(1000)])).toBe('error');
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('falls back to a file download when the native save bridge is unavailable', async () => {
+    const clicked: string[] = [];
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('URL', {
+      createObjectURL: () => 'blob:santafe',
+      revokeObjectURL: () => undefined,
+    });
+    vi.stubGlobal('window', { setTimeout: () => 0 });
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        style: {},
+        click: () => clicked.push('click'),
+        remove: () => undefined,
+      }),
+      body: { appendChild: () => undefined },
+    });
+
+    expect(await saveTripCsv([point(1000)])).toBe('saved');
+    expect(clicked).toEqual(['click']);
   });
 });
 

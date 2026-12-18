@@ -3,10 +3,10 @@ package com.northdevstudio.santafeobd
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.util.Base64
 import android.webkit.JavascriptInterface
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -56,6 +56,10 @@ class NativeObdBridge(
     /** Optional hook reading the engine-hours JSON backup from SharedPreferences. */
     @Volatile
     var onLoadHoursBackup: () -> String = { "" }
+
+    /** Optional hook opening the system document picker; owned by MainActivity. */
+    @Volatile
+    var onSaveTripFile: ((fileName: String, mimeType: String, bytes: ByteArray) -> Boolean)? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioMutex = Mutex()
@@ -256,13 +260,11 @@ class NativeObdBridge(
         if (base64.isEmpty() || base64.length > MAX_SHARE_BASE64_CHARS) return false
         return runCatching {
             val safeName = sanitizeShareFileName(fileName)
-            val safeMime = mimeType.trim().let { mime ->
-                if (mime.contains('/') && mime.length <= 128) mime else "application/octet-stream"
-            }
+            val safeMime = sanitizeMimeType(mimeType)
             val dir = File(context.cacheDir, SHARE_DIR_NAME).apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
             val file = File(dir, safeName)
-            file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
+            file.writeBytes(Base64.getDecoder().decode(base64))
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -280,6 +282,22 @@ class NativeObdBridge(
             }
             context.startActivity(chooser)
             true
+        }.getOrDefault(false)
+    }
+
+    /** Opens the system document picker to save a trip log to a user-chosen location; not an OBD command. */
+    @JavascriptInterface
+    fun saveTripFile(fileName: String, mimeType: String, base64: String): Boolean {
+        if (base64.isEmpty() || base64.length > MAX_SHARE_BASE64_CHARS) return false
+        val saver = onSaveTripFile ?: return false
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(base64)
+            if (bytes.isEmpty()) return@runCatching false
+            saver(
+                sanitizeShareFileName(fileName),
+                sanitizeMimeType(mimeType),
+                bytes,
+            )
         }.getOrDefault(false)
     }
 
@@ -312,6 +330,11 @@ class NativeObdBridge(
         private const val MAX_HOURS_BACKUP_CHARS = 65_536
         private const val MAX_SHARE_BASE64_CHARS = 40_000_000
         private const val SHARE_DIR_NAME = "trip-share"
+
+        internal fun sanitizeMimeType(raw: String): String {
+            val mime = raw.trim()
+            return if (mime.contains('/') && mime.length <= 128) mime else "application/octet-stream"
+        }
 
         internal fun sanitizeShareFileName(raw: String): String {
             val cleaned = raw.trim()

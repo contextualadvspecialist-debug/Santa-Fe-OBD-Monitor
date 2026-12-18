@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Share2, Trash2 } from 'lucide-react';
+import { Save, Share2, Trash2 } from 'lucide-react';
 import type { DashboardSettings } from '../types/dashboard';
 import {
   TRIP_CHANNELS,
@@ -33,7 +33,7 @@ import {
   getTripVisibleRange,
   type TripPlotRect,
 } from '../utils/tripChartRenderer';
-import { shareTripCsv } from '../utils/tripExport';
+import { saveTripCsv, shareTripCsv } from '../utils/tripExport';
 import './charts/chartsScreen.css';
 
 export interface ChartsScreenProps {
@@ -321,6 +321,25 @@ export const ChartsScreen = memo(function ChartsScreen({
     setPausedEndIndex(null);
     setIsLive(true);
     showToast('Буфер поездки очищен — началась новая запись');
+  };
+
+  const handleSave = async () => {
+    const currentPoints = controller.getPoints();
+    const count = currentPoints.length;
+    if (count === 0) {
+      showToast('Нет данных поездки для сохранения');
+      return;
+    }
+    const outcome = await saveTripCsv(currentPoints);
+    if (outcome === 'picker') {
+      showToast('Выберите место для сохранения CSV-лога');
+    } else if (outcome === 'saved') {
+      showToast(`CSV-лог сохранён (${count} строк)`);
+    } else if (outcome === 'empty') {
+      showToast('Нет данных поездки для сохранения');
+    } else if (outcome === 'error') {
+      showToast('Не удалось сохранить CSV-лог');
+    }
   };
 
   const handleShare = async () => {
@@ -697,6 +716,16 @@ export const ChartsScreen = memo(function ChartsScreen({
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            className="charts-btn"
+            onClick={() => void handleSave()}
+            data-testid="charts-save"
+          >
+            <Save className="charts-btn-icon" aria-hidden="true" />
+            Сохранить
+          </button>
 
           <button
             type="button"

@@ -17,6 +17,7 @@ export interface NativeObdBridgeApi {
   updateFloatingPill?: (payloadJson: string) => void;
   playAlertChime?: (severity: string) => void;
   shareTripFile?: (fileName: string, mimeType: string, base64: string) => boolean;
+  saveTripFile?: (fileName: string, mimeType: string, base64: string) => boolean;
 }
 
 type NativeCallback = (id: string, ok: boolean, payload: string) => void;

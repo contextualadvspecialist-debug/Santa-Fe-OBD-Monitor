@@ -60,6 +60,10 @@ object ObdSession {
     @Volatile
     var startupListener: StartupListener? = null
 
+    /** Opens the system document picker for saving a trip file; owned by MainActivity. */
+    @Volatile
+    var tripFileSaver: ((fileName: String, mimeType: String, bytes: ByteArray) -> Boolean)? = null
+
     /** True while the web layer reports a running engine (rpm >= 300). Drives the service wakelock. */
     @Volatile
     var engineActive: Boolean = false
@@ -106,6 +110,9 @@ object ObdSession {
         bridge.onAccentThemeChanged = { themeId -> onAccentThemeChanged(app, themeId) }
         bridge.onSaveHoursBackup = { json -> saveHoursBackup(app, json) }
         bridge.onLoadHoursBackup = { loadHoursBackup(app) }
+        bridge.onSaveTripFile = { fileName, mimeType, bytes ->
+            tripFileSaver?.invoke(fileName, mimeType, bytes) ?: false
+        }
         nativeBridge = bridge
 
         loadProgress = 0

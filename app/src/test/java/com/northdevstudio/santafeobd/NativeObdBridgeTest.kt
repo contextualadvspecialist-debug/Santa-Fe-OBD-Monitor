@@ -263,4 +263,46 @@ class NativeObdBridgeTest {
         assertFalse(NativeObdBridge(FakeTransport(), { _, _, _ -> }).shareTripFile("a.csv", "text/csv", "QQ=="))
         assertFalse(NativeObdBridge(FakeTransport(), { _, _, _ -> }).shareTripFile("a.csv", "text/csv", ""))
     }
+
+    @Test
+    fun `saveTripFile decodes payload sanitizes metadata and rejects invalid requests`() {
+        val bridge = NativeObdBridge(FakeTransport()) { _, _, _ -> }
+        try {
+            assertFalse(bridge.saveTripFile("a.csv", "text/csv", "QQ=="))
+            assertFalse(bridge.saveTripFile("a.csv", "text/csv", ""))
+
+            var receivedName = ""
+            var receivedMime = ""
+            var receivedBytes = ByteArray(0)
+            var calls = 0
+            bridge.onSaveTripFile = { name, mime, bytes ->
+                calls++
+                receivedName = name
+                receivedMime = mime
+                receivedBytes = bytes
+                true
+            }
+
+            assertTrue(bridge.saveTripFile("trip log.csv", "text/csv", "QQ=="))
+            assertEquals("trip_log.csv", receivedName)
+            assertEquals("text/csv", receivedMime)
+            assertEquals("A", String(receivedBytes, Charsets.UTF_8))
+
+            assertTrue(bridge.saveTripFile("../a.csv", "badmime", "0JvQvtCz"))
+            assertEquals("a.csv", receivedName)
+            assertEquals("application/octet-stream", receivedMime)
+            assertEquals("Лог", String(receivedBytes, Charsets.UTF_8))
+
+            assertFalse(bridge.saveTripFile("a.csv", "text/csv", "%%%"))
+            assertEquals(2, calls)
+
+            bridge.onSaveTripFile = { _, _, _ -> false }
+            assertFalse(bridge.saveTripFile("a.csv", "text/csv", "QQ=="))
+
+            bridge.onSaveTripFile = null
+            assertFalse(bridge.saveTripFile("a.csv", "text/csv", "QQ=="))
+        } finally {
+            bridge.dispose()
+        }
+    }
 }

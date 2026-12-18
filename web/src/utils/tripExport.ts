@@ -46,7 +46,7 @@ export function buildTripCsvFileName(date: Date = new Date()): string {
   return `santafe-log-${buildTripFileStamp(date)}.csv`;
 }
 
-export type TripExportOutcome = 'saved' | 'shared' | 'cancelled' | 'empty' | 'error';
+export type TripExportOutcome = 'saved' | 'shared' | 'picker' | 'cancelled' | 'empty' | 'error';
 
 export function triggerBlobDownload(blob: Blob, filename: string): boolean {
   if (
@@ -93,6 +93,27 @@ type ShareCapableNavigator = Navigator & {
   share?: (data: ShareDataWithFiles) => Promise<void>;
   canShare?: (data?: ShareDataWithFiles) => boolean;
 };
+
+export async function saveTripCsv(points: readonly TripPoint[]): Promise<TripExportOutcome> {
+  if (points.length === 0) return 'empty';
+  const csv = buildTripCsv(points);
+  const fileName = buildTripCsvFileName();
+
+  const nativeApi = getNativeBridgeApi();
+  if (nativeApi && typeof nativeApi.saveTripFile === 'function') {
+    try {
+      return nativeApi.saveTripFile(fileName, 'text/csv', encodeUtf8Base64(csv))
+        ? 'picker'
+        : 'error';
+    } catch (error) {
+      console.warn('Нативное сохранение CSV не удалось', error);
+      return 'error';
+    }
+  }
+
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  return triggerBlobDownload(blob, fileName) ? 'saved' : 'error';
+}
 
 export async function shareTripCsv(points: readonly TripPoint[]): Promise<TripExportOutcome> {
   if (points.length === 0) return 'empty';

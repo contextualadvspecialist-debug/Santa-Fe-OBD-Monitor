@@ -21,12 +21,22 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.webkit.WebView
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    private data class PendingTripSave(val fileName: String, val bytes: ByteArray)
 
     private lateinit var container: FrameLayout
     private var attachedWebView: WebView? = null
     private var splashOverlay: SplashOverlayView? = null
+
+    @Volatile
+    private var pendingTripSave: PendingTripSave? = null
 
     private val startupListener = object : ObdSession.StartupListener {
         override fun onWebViewProgress(percent: Int) {
@@ -49,6 +59,54 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val saveTripFileLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pending = pendingTripSave
+        pendingTripSave = null
+        val uri = result.data?.data
+        if (result.resultCode != RESULT_OK || pending == null || uri == null) {
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                contentResolver.openOutputStream(uri, "wt")?.use { stream ->
+                    stream.write(pending.bytes)
+                    stream.flush()
+                    true
+                } ?: false
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                val message = if (saved) {
+                    "Файл сохранён: ${pending.fileName}"
+                } else {
+                    "Не удалось сохранить файл"
+                }
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private val tripFileSaver: (String, String, ByteArray) -> Boolean = { fileName, mimeType, bytes ->
+        if (isDestroyed) {
+            false
+        } else {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    pendingTripSave = PendingTripSave(fileName, bytes)
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mimeType
+                        putExtra(Intent.EXTRA_TITLE, fileName)
+                    }
+                    runCatching { saveTripFileLauncher.launch(intent) }
+                        .onFailure { pendingTripSave = null }
+                }
+            }
+            true
+        }
+    }
 
     // FYT head units (Teyes CC3) emit SCREEN_ON on ACC wake without recreating Activity
     private val screenOnReceiver = object : BroadcastReceiver() {
@@ -85,6 +143,7 @@ class MainActivity : ComponentActivity() {
         // Mark UI visible before starting EngineHoursService or attaching WebView
         // so cold-start USB connects can show the Android permission prompt immediately.
         ObdSession.setUiVisible(true)
+        ObdSession.tripFileSaver = tripFileSaver
 
         ContextCompat.startForegroundService(
             this,
@@ -147,6 +206,10 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             ObdSession.setUiVisible(false)
         }
+        if (ObdSession.tripFileSaver === tripFileSaver) {
+            ObdSession.tripFileSaver = null
+        }
+        pendingTripSave = null
         runCatching { unregisterReceiver(screenOnReceiver) }
         if (ObdSession.startupListener === startupListener) {
             ObdSession.startupListener = null
